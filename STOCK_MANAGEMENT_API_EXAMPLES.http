@@ -1,0 +1,465 @@
+@rest_client_hostname = localhost
+@rest_client_port = 7000
+@base_url = https://{{rest_client_hostname}}:{{rest_client_port}}/api
+@jwt_token = YOUR_JWT_TOKEN_HERE
+
+###############################################################################
+# STORE MANAGEMENT API EXAMPLES
+# Test file for VS Code REST Client extension
+# 
+# To use:
+# 1. Install "REST Client" extension
+# 2. Replace @jwt_token with your actual JWT token
+# 3. Click "Send Request" on any request
+###############################################################################
+
+###############################################################################
+# PHASE 1: STOCK MANAGEMENT API ENDPOINTS
+###############################################################################
+
+### 1. Get Stock Status for a Product
+GET {{base_url}}/stock/GetStockStatus/PROD001
+Authorization: Bearer {{jwt_token}}
+
+###
+
+### 2. Get All Products Stock Status
+GET {{base_url}}/stock/AllStockStatus
+Authorization: Bearer {{jwt_token}}
+
+###
+
+### 3. Get Low Stock Alerts (Admin Only)
+GET {{base_url}}/stock/LowStockAlerts
+Authorization: Bearer {{jwt_token}}
+
+###
+
+### 4. Get Out of Stock Products
+GET {{base_url}}/stock/OutOfStock
+Authorization: Bearer {{jwt_token}}
+
+###
+
+### 5. Get Stock Movement History
+# Get all movements for a product between dates
+GET {{base_url}}/stock/MovementHistory/PROD001?fromDate=2026-01-01&toDate=2026-12-31
+Authorization: Bearer {{jwt_token}}
+
+###
+
+### 6. Check Product Availability Before Creating Invoice
+POST {{base_url}}/stock/CheckAvailability
+Authorization: Bearer {{jwt_token}}
+Content-Type: application/json
+
+{
+  "productId": "PROD001",
+  "requiredQuantity": 10
+}
+
+###
+
+### 7. Add Stock (When Purchasing from Supplier)
+POST {{base_url}}/stock/AddStock
+Authorization: Bearer {{jwt_token}}
+Content-Type: application/json
+
+{
+  "productId": "PROD001",
+  "quantity": 50,
+  "reason": "Purchase from supplier ABC",
+  "referenceNumber": "PO-2026-001"
+}
+
+###
+
+### 8. Remove Stock (Manual Adjustment - Damage/Loss)
+POST {{base_url}}/stock/RemoveStock
+Authorization: Bearer {{jwt_token}}
+Content-Type: application/json
+
+{
+  "productId": "PROD001",
+  "quantity": 5,
+  "reason": "Damaged goods - not sellable",
+  "referenceNumber": "ADJ-2026-001"
+}
+
+###
+
+###############################################################################
+# EXISTING PRODUCT MANAGEMENT ENDPOINTS
+###############################################################################
+
+### Get All Products
+GET {{base_url}}/product/GetAll
+Authorization: Bearer {{jwt_token}}
+
+###
+
+### Get Product by Code
+GET {{base_url}}/product/GetByCode?Code=PROD001
+Authorization: Bearer {{jwt_token}}
+
+###
+
+### Get Products by Name
+GET {{base_url}}/product/Getbyname?name=Laptop
+Authorization: Bearer {{jwt_token}}
+
+###
+
+### Create New Product
+POST {{base_url}}/product/SaveProduct
+Authorization: Bearer {{jwt_token}}
+Content-Type: application/json
+
+{
+  "productName": "Laptop Dell XPS",
+  "measurement": "pieces",
+  "hsnSacNumber": "8471.30",
+  "categoryCode": "ELECTRONICS",
+  "totalGstRate": 18,
+  "cgstRate": 9,
+  "scgstRate": 9,
+  "rateWithoutTax": 50000,
+  "rateWithTax": 59000,
+  "isActive": true,
+  "remark": "High-end laptop"
+}
+
+###
+
+### Update Existing Product
+PUT {{base_url}}/product/SaveProduct
+Authorization: Bearer {{jwt_token}}
+Content-Type: application/json
+
+{
+  "uniqueKeyID": "PROD001",
+  "productName": "Laptop Dell XPS (Updated)",
+  "measurement": "pieces",
+  "hsnSacNumber": "8471.30",
+  "categoryCode": "ELECTRONICS",
+  "totalGstRate": 18,
+  "cgstRate": 9,
+  "scgstRate": 9,
+  "rateWithoutTax": 52000,
+  "rateWithTax": 61360,
+  "isActive": true,
+  "remark": "Updated price"
+}
+
+###
+
+###############################################################################
+# INVOICE MANAGEMENT ENDPOINTS
+###############################################################################
+
+### Get Invoice Header Details
+GET {{base_url}}/invoice/InvoiceHeaderController?invoiceno=INV001
+Authorization: Bearer {{jwt_token}}
+
+###
+
+### Get All Invoices with Company and Customer Details
+GET {{base_url}}/invoice/InvoiceCompanyCustomerController
+Authorization: Bearer {{jwt_token}}
+
+###
+
+### Get Invoice Sales Items (Products in Invoice)
+GET {{base_url}}/invoice/InvoiceSalesItemController?invoiceno=INV001
+Authorization: Bearer {{jwt_token}}
+
+###
+
+### Create New Invoice WITH STOCK CHECK (Phase 2)
+# This will eventually:
+# 1. Check if products are in stock
+# 2. Reserve stock for the invoice
+# 3. Create invoice header and items
+# 4. Generate stock movement records
+POST {{base_url}}/invoice/CreateInvoice
+Authorization: Bearer {{jwt_token}}
+Content-Type: application/json
+
+{
+  "invoiceYear": "2026",
+  "displayInvNumber": "INV-2026-001",
+  "invoiceDate": "2026-03-10",
+  "companyId": "COMP001",
+  "customerId": "CUST001",
+  "destination": "Bangalore",
+  "dispatchedThrough": "Courier",
+  "deliveryNote": "DN-2026-001",
+  "remark": "Standard delivery",
+  "products": [
+    {
+      "productId": "PROD001",
+      "quantity": 2,
+      "rateWithTax": 59000,
+      "amount": 118000
+    },
+    {
+      "productId": "PROD002",
+      "quantity": 3,
+      "rateWithTax": 1000,
+      "amount": 3000
+    }
+  ],
+  "cgstRate": 9,
+  "sgstRate": 9,
+  "totalAmount": 121000,
+  "createBy": "USER001"
+}
+
+###
+
+###############################################################################
+# CUSTOMER MANAGEMENT
+###############################################################################
+
+### Get All Customers
+GET {{base_url}}/customer/GetAll
+Authorization: Bearer {{jwt_token}}
+
+###
+
+### Get Customer by ID
+GET {{base_url}}/customer/GetById?id=CUST001
+Authorization: Bearer {{jwt_token}}
+
+###
+
+### Create Customer
+POST {{base_url}}/customer/SaveCustomer
+Authorization: Bearer {{jwt_token}}
+Content-Type: application/json
+
+{
+  "name": "John's Electronics Store",
+  "email": "john@electronics.com",
+  "phone": "9876543210",
+  "addressDetails": "123 Main Street, Bangalore",
+  "countryCode": "IN",
+  "countryName": "India",
+  "stateCode": "KA",
+  "stateName": "Karnataka",
+  "mobileNo": "9876543210",
+  "isActive": true
+}
+
+###
+
+###############################################################################
+# COMPANY/SUPPLIER MANAGEMENT
+###############################################################################
+
+### Get All Companies
+GET {{base_url}}/company/GetAll
+Authorization: Bearer {{jwt_token}}
+
+###
+
+### Get Company by ID
+GET {{base_url}}/company/GetById?id=COMP001
+Authorization: Bearer {{jwt_token}}
+
+###
+
+### Create New Company
+POST {{base_url}}/company/SaveCompany
+Authorization: Bearer {{jwt_token}}
+Content-Type: application/json
+
+{
+  "name": "ABC Electronics Pvt Ltd",
+  "addressDetails": "456 Industrial Area, Bangalore",
+  "gstNumber": "18AABCT1234K1Z0",
+  "countryCode": "IN",
+  "countryName": "India",
+  "stateCode": "KA",
+  "stateName": "Karnataka",
+  "emailId": "info@abcelectronics.com",
+  "mobileNo": "9876543210",
+  "accountNumber": "9876543210",
+  "ifsc": "SBIN0001234",
+  "status": true
+}
+
+###
+
+###############################################################################
+# USAGE EXAMPLES & WORKFLOWS
+###############################################################################
+
+###############################################################################
+# WORKFLOW 1: Complete Sales Flow with Stock Management
+###############################################################################
+
+# Step 1: Check product availability
+POST {{base_url}}/stock/CheckAvailability
+Authorization: Bearer {{jwt_token}}
+Content-Type: application/json
+
+{
+  "productId": "PROD001",
+  "requiredQuantity": 10
+}
+
+###
+
+# Step 2: If available -> Create invoice (will deduct stock)
+POST {{base_url}}/invoice/CreateInvoice
+Authorization: Bearer {{jwt_token}}
+Content-Type: application/json
+
+{
+  "invoiceYear": "2026",
+  "displayInvNumber": "INV-2026-002",
+  "invoiceDate": "2026-03-10",
+  "companyId": "COMP001",
+  "customerId": "CUST001",
+  "destination": "Bangalore",
+  "dispatchedThrough": "Courier",
+  "deliveryNote": "DN-2026-002",
+  "products": [
+    {
+      "productId": "PROD001",
+      "quantity": 10,
+      "rateWithTax": 59000,
+      "amount": 590000
+    }
+  ],
+  "cgstRate": 9,
+  "sgstRate": 9,
+  "totalAmount": 590000,
+  "createBy": "ADMIN001"
+}
+
+###
+
+# Step 3: Verify stock was deducted
+GET {{base_url}}/stock/GetStockStatus/PROD001
+Authorization: Bearer {{jwt_token}}
+
+###
+
+# Step 4: Check stock movement history
+GET {{base_url}}/stock/MovementHistory/PROD001
+Authorization: Bearer {{jwt_token}}
+
+###
+
+###############################################################################
+# WORKFLOW 2: Receiving Stock from Supplier
+###############################################################################
+
+# Step 1: Add stock (after receiving PO)
+POST {{base_url}}/stock/AddStock
+Authorization: Bearer {{jwt_token}}
+Content-Type: application/json
+
+{
+  "productId": "PROD001",
+  "quantity": 100,
+  "reason": "Received from supplier",
+  "referenceNumber": "PO-2026-001"
+}
+
+###
+
+# Step 2: Get updated stock status
+GET {{base_url}}/stock/GetStockStatus/PROD001
+Authorization: Bearer {{jwt_token}}
+
+###
+
+# Step 3: Check if low stock alerts exist
+GET {{base_url}}/stock/LowStockAlerts
+Authorization: Bearer {{jwt_token}}
+
+###
+
+###############################################################################
+# WORKFLOW 3: Inventory Management & Alerts
+###############################################################################
+
+# Check all products with stock status
+GET {{base_url}}/stock/AllStockStatus
+Authorization: Bearer {{jwt_token}}
+
+###
+
+# Get products that need reordering
+GET {{base_url}}/stock/LowStockAlerts
+Authorization: Bearer {{jwt_token}}
+
+###
+
+# Get out of stock products
+GET {{base_url}}/stock/OutOfStock
+Authorization: Bearer {{jwt_token}}
+
+###
+
+###############################################################################
+# AUTHENTICATION EXAMPLES
+###############################################################################
+
+### Login with OTP (Get JWT Token)
+POST {{base_url}}/authorize/LoginOtpVerify
+Content-Type: application/json
+
+{
+  "email": "admin@store.com",
+  "otp": "123456"
+}
+
+###
+
+### Login with Password
+POST {{base_url}}/authorize/LoginWithPassword
+Content-Type: application/json
+
+{
+  "email": "admin@store.com",
+  "password": "your_password"
+}
+
+###
+
+###############################################################################
+# NOTES & TIPS
+###############################################################################
+
+# 1. JWT Token:
+#    - Get from login endpoint and replace {{jwt_token}}
+#    - Token expires after configured duration (usually 1 hour)
+#    - Include in Authorization header for all protected endpoints
+
+# 2. Product IDs:
+#    - Replace PROD001, PROD002 with actual product IDs from your database
+#    - Get product IDs from /product/GetAll endpoint
+
+# 3. Stock Operations:
+#    - AddStock: Increases inventory (purchases from supplier)
+#    - RemoveStock: Decreases inventory (adjustments)
+#    - Invoice creation: Automatically deducts stock (Phase 2)
+
+# 4. Error Codes:
+#    - 200: Success
+#    - 400: Bad request (invalid data)
+#    - 401: Unauthorized (missing/invalid token)
+#    - 403: Forbidden (insufficient permissions)
+#    - 404: Not found
+#    - 500: Server error
+
+# 5. Testing Better:
+#    - Use Postman for complex workflows
+#    - Use REST Client for quick tests
+#    - Check server logs for detailed error messages
+
+###############################################################################

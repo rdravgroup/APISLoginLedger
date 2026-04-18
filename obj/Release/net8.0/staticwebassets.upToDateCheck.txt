@@ -1,0 +1,3 @@
+wwwroot\Export\Customer.xlsx
+wwwroot\upload\product\002\002.png
+wwwroot\upload\common\logo.png

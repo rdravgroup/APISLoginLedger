@@ -1,0 +1,70 @@
+================================
+CUSTOMER SERVICE SYNC FIX
+================================
+
+FILE: D:\App_Development\store-app-apis\Container\CustomerService.cs
+METHOD: Getall (Lines 84-115)
+
+ISSUE: Missing 9 critical columns from API response
+
+CURRENT CODE (BROKEN):
+-----------------------
+var _response = _data.Select(c => new CustomerDTO
+{
+    Rec_Id = c.Rec_Id,
+    Name = c.Name,
+    Email = c.Email,
+    Phone = c.Phone,
+    IsActive = c.IsActive,
+    AddressDetails = c.AddressDetails,
+    CreateDate = c.CreateDate,
+    UpdateDate = c.UpdateDate,
+    CreateIp = c.CreateIp,
+    UpdateIp = c.UpdateIp,
+    UniqueKeyID = c.UniqueKeyID
+}).ToList();
+
+FIXED CODE:
+-----------
+var _response = _data.Select(c => new CustomerDTO
+{
+    Rec_Id = c.Rec_Id,
+    Name = c.Name,
+    Email = c.Email,
+    Phone = c.Phone,
+    IsActive = c.IsActive,
+    AddressDetails = c.AddressDetails,
+    CountryCode = c.CountryCode,
+    CountryName = c.CountryName,
+    StateCode = c.StateCode,
+    StateName = c.StateName,
+    MobileNo = c.MobileNo,
+    AlternateMobile = c.AlternateMobile,
+    customer_company = c.customer_company,
+    gst_number = c.gst_number,
+    CreateDate = c.CreateDate,
+    UpdateDate = c.UpdateDate,
+    CreateIp = c.CreateIp,
+    UpdateIp = c.UpdateIp,
+    UniqueKeyID = c.UniqueKeyID
+}).ToList();
+
+MISSING FIELDS:
+✅ CountryCode - Customer's country code
+✅ CountryName - Customer's country name
+✅ StateCode - Customer's state code
+✅ StateName - Customer's state name
+✅ MobileNo - Customer's mobile number
+✅ AlternateMobile - Alternate mobile number
+✅ customer_company - Company reference
+✅ gst_number - GST number
+✅ (CompanyId - if needed for filtering/display)
+
+ALSO CHECK:
+--------
+1. GetByUniqueKeyID method - may need similar updates
+2. Update method - verify all fields are being updated
+3. Create method - verify all fields are preserved
+
+FRONTEND (ANGULAR) - ALREADY SYNCED:
+Customer model includes all these fields as optional properties.

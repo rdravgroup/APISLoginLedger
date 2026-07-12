@@ -1,0 +1,38 @@
+#!/bin/sh
+# Simple pre-commit hook to catch common secret patterns in staged files.
+# Installs under repository `core.hooksPath` (see SECURITY.md for team setup).
+
+STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACM | tr '\n' ' ')
+if [ -z "$STAGED_FILES" ]; then
+  exit 0
+fi
+
+PATTERNS=(
+  "sk_live_"
+  "sk_test_"
+  "pk_live_"
+  "pk_test_"
+  "whsec_"
+  "password"
+  "Password"
+  "PWD="
+  "API_KEY"
+  "SECRET_KEY"
+  "KeySecret"
+  "WebhookSecret"
+)
+
+for p in "${PATTERNS[@]}"; do
+  # Search only staged files for pattern
+  for f in $STAGED_FILES; do
+    if [ -f "$f" ]; then
+      if git show :"$f" | grep -En --color=never "$p" >/dev/null 2>&1; then
+        echo "[pre-commit] Potential secret detected in $f (pattern: $p)"
+        echo "Remove the secret, use environment variables or user-secrets, or abort the commit." 
+        exit 1
+      fi
+    fi
+  done
+done
+
+exit 0

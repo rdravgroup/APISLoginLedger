@@ -332,11 +332,11 @@ namespace store_app_apis.Container
         void ComposeContentGrandTotal(IContainer container)
         {
             // Always calculate totals on-the-fly
-            decimal totalTaxable = CalculateTotalAmount();
-            decimal cgstAmount = CalculateCgstAmount();
-            decimal sgstAmount = CalculateSgstAmount();
-            decimal totalGst = cgstAmount + sgstAmount;
-            decimal grandTotal = totalTaxable + totalGst;
+            decimal totalTaxable = CalculateTotalAmount(); // No change
+            decimal cgstAmount = CalculateCgstAmount(); // No change
+            decimal sgstAmount = CalculateSgstAmount(); // No change
+            decimal totalGst = cgstAmount + sgstAmount; // No change
+            decimal grandTotal = totalTaxable + totalGst; // No change
 
             container.PaddingVertical(1f).Table(table =>
             {
@@ -355,18 +355,30 @@ namespace store_app_apis.Container
                 table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten4).Background(Colors.Brown.Lighten5)
                     .Padding(4).AlignRight().Text($"₹{totalTaxable:F2}").Style(borderedStyle);
 
-                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten5).Background(Colors.Brown.Lighten5)
-                    .Padding(4).AlignRight().Text("Total GST (CGST+SGST)").Style(borderedStyle);
-                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten4).Background(Colors.Brown.Lighten5)
-                    .Padding(4).AlignRight().Text($"₹{totalGst:F2}").Style(borderedStyle);
+                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten5).Background(Colors.Brown.Lighten5) // No change
+                    .Padding(4).AlignRight().Text("Total CGST").Style(borderedStyle); // Changed label
+                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten4).Background(Colors.Brown.Lighten5) // No change
+                    .Padding(4).AlignRight().Text($"₹{cgstAmount:F2}").Style(borderedStyle); // Changed value
 
-                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten5).Background(Colors.Brown.Lighten5)
-                    .Padding(4).AlignRight().Text("Total Amount Chargeable").Style(borderedStylebold);
-                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten4).Background(Colors.Brown.Lighten5)
-                    .Padding(4).AlignRight().Text($"₹{grandTotal:F2}").Style(borderedStylebold);
+                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten5).Background(Colors.Brown.Lighten5) // No change
+                    .Padding(4).AlignRight().Text("Total SGST").Style(borderedStyle); // Changed label
+                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten4).Background(Colors.Brown.Lighten5) // No change
+                    .Padding(4).AlignRight().Text($"₹{sgstAmount:F2}").Style(borderedStyle); // Changed value
+
+                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten5).Background(Colors.Brown.Lighten5) // No change
+                    .Padding(4).AlignRight().Text("Total GST (CGST+SGST)").Style(borderedStyle); // No change
+                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten4).Background(Colors.Brown.Lighten5) // No change
+                    .Padding(4).AlignRight().Text($"₹{totalGst:F2}").Style(borderedStyle); // No change
+
+                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten5).Background(Colors.Brown.Lighten5) // No change
+                    .Padding(4).AlignRight().Text("Grand Total").Style(borderedStylebold); // Changed label
+                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten4).Background(Colors.Brown.Lighten5) // No change
+                    .Padding(4).AlignRight().Text($"₹{grandTotal:F2}").Style(borderedStylebold); // No change
 
                 // **Last row should be full width & right-aligned**
-                table.Cell().ColumnSpan(2).Padding(5).AlignRight().Text($"Total Amount Chargeable (in words): {InvoiceUtility.ConvertAmountToWords(grandTotal)}").FontSize(8).SemiBold().FontColor(Colors.Black);
+                table.Cell().ColumnSpan(2).Padding(5).AlignRight().Text($"Grand Total (in words): {InvoiceUtility.ConvertAmountToWords(grandTotal)}").FontSize(8).SemiBold().FontColor(Colors.Black);
+
+                // (Grand total and amount-in-words already shown above)
             });
         }
 
@@ -403,14 +415,14 @@ namespace store_app_apis.Container
                     table.Cell().Container().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Padding(3f)
                         .Text("Total Tax Amount").SemiBold().FontSize(8f);
 
-                    // Tax Rate Row (Dynamically Filled - calculate average rate from products)
-                    decimal avgCgstRate = CalculateAverageCgstRate();
-                    decimal avgSgstRate = CalculateAverageSgstRate();
+                    //// Tax Rate Row (Dynamically Filled - calculate average rate from products)
+                    //decimal avgCgstRate = CalculateAverageCgstRate();
+                    //decimal avgSgstRate = CalculateAverageSgstRate();
 
-                    table.Cell().Container().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Padding(3f)
-                        .Text($"Rate: {avgCgstRate:F2}%").FontSize(8f);  // ✅ Dynamic CGST Rate
-                    table.Cell().Container().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Padding(3f)
-                        .Text($"Rate: {avgSgstRate:F2}%").FontSize(8f);  // ✅ Dynamic SGST Rate
+                    //table.Cell().Container().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Padding(3f)
+                    //    .Text($"Rate: {avgCgstRate:F2}%").FontSize(8f);  // ✅ Dynamic CGST Rate
+                    //table.Cell().Container().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Padding(3f)
+                    //    .Text($"Rate: {avgSgstRate:F2}%").FontSize(8f);  // ✅ Dynamic SGST Rate
 
                     // Merged Cell for Total Tax Amount (RowSpan)
                     table.Cell().RowSpan(2).Container().Border(1f).BorderColor(Colors.Grey.Lighten4).Padding(3f)
@@ -430,79 +442,127 @@ namespace store_app_apis.Container
         {
             if (Model.SalesItems == null || Model.SalesItems.Count == 0)
                 return 0;
-
-            decimal totalAmount = 0;
+            decimal totalTaxable = 0m;
             foreach (var item in Model.SalesItems)
             {
-                decimal qty = item.Quantity ?? 0;
-                decimal rateWithTax = item.RateWithTax ?? 0;
+                decimal qty = item.Quantity ?? 0m;
+                decimal rateWithTax = item.RateWithTax ?? 0m;
 
-                // Calculate rate without tax from rate with tax and product GST rate
-                decimal rateWithoutTax = 0;
-                if (item.Product?.TotalGstRate.HasValue == true && rateWithTax > 0)
+                decimal gstPercent = item.Product?.TotalGstRate ?? 0m;
+
+                decimal taxableAmount = 0m;
+                if (gstPercent > 0 && rateWithTax > 0)
                 {
-                    decimal gstPercent = item.Product.TotalGstRate.Value;
-                    rateWithoutTax = rateWithTax / (1 + (gstPercent / 100));
+                    // Reverse-calculate taxable amount from gross (route requested)
+                    taxableAmount = (rateWithTax * qty) / (1 + (gstPercent / 100));
+                }
+                else
+                {
+                    // GST 0% or missing -> taxable equals gross amount
+                    taxableAmount = rateWithTax * qty;
                 }
 
-                totalAmount += qty * rateWithoutTax;
+                totalTaxable += taxableAmount;
             }
 
-            return totalAmount;
+            return totalTaxable;
         }
 
         // Helper method to calculate average CGST rate from products
-        private decimal CalculateAverageCgstRate()
-        {
-            if (Model.SalesItems == null || Model.SalesItems.Count == 0)
-                return 0;
+        //private decimal CalculateAverageCgstRate()
+        //{
+        //    // Use product-level CgstRate (or fallback to TotalGstRate/2) and compute a
+        //    // taxable-weighted average so the displayed percent reflects stored product rates.
+        //    if (Model.SalesItems == null || Model.SalesItems.Count == 0)
+        //        return 0;
 
-            var itemsWithCgstRate = Model.SalesItems.Where(si => si.Product?.CgstRate.HasValue == true).ToList();
-            if (itemsWithCgstRate.Count == 0)
-                return 0;
+        //    decimal weightedNumerator = 0m;
+        //    decimal totalTaxable = 0m;
 
-            return itemsWithCgstRate.Average(si => si.Product?.CgstRate ?? 0);
-        }
+        //    foreach (var si in Model.SalesItems)
+        //    {
+        //        var prod = si.Product;
+        //        if (prod == null) continue;
+
+        //        decimal qty = si.Quantity ?? 0m;
+        //        decimal rateWithTax = si.RateWithTax ?? 0m;
+        //        decimal gstPercent = prod.TotalGstRate ?? 0m;
+
+        //        decimal taxable = 0m;
+        //        if (gstPercent > 0 && rateWithTax > 0)
+        //            taxable = (rateWithTax * qty) / (1 + (gstPercent / 100));
+        //        else
+        //            taxable = rateWithTax * qty;
+
+        //        var prodCgst = prod.CgstRate.HasValue ? prod.CgstRate.Value : (gstPercent / 2m);
+        //        weightedNumerator += taxable * prodCgst;
+        //        totalTaxable += taxable;
+        //    }
+
+        //    if (totalTaxable <= 0) return 0m;
+        //    return weightedNumerator / totalTaxable;
+        //}
 
         // Helper method to calculate average SGST rate from products
-        private decimal CalculateAverageSgstRate()
-        {
-            if (Model.SalesItems == null || Model.SalesItems.Count == 0)
-                return 0;
+        //private decimal CalculateAverageSgstRate()
+        //{
+        //    // Use product-level ScgstRate (or fallback to TotalGstRate/2) and compute a
+        //    // taxable-weighted average so the displayed percent reflects stored product rates.
+        //    if (Model.SalesItems == null || Model.SalesItems.Count == 0)
+        //        return 0;
 
-            var itemsWithSgstRate = Model.SalesItems.Where(si => si.Product?.ScgstRate.HasValue == true).ToList();
-            if (itemsWithSgstRate.Count == 0)
-                return 0;
+        //    decimal weightedNumerator = 0m;
+        //    decimal totalTaxable = 0m;
 
-            return itemsWithSgstRate.Average(si => si.Product?.ScgstRate ?? 0);
-        }
+        //    foreach (var si in Model.SalesItems)
+        //    {
+        //        var prod = si.Product;
+        //        if (prod == null) continue;
+
+        //        decimal qty = si.Quantity ?? 0m;
+        //        decimal rateWithTax = si.RateWithTax ?? 0m;
+        //        decimal gstPercent = prod.TotalGstRate ?? 0m;
+
+        //        decimal taxable = 0m;
+        //        if (gstPercent > 0 && rateWithTax > 0)
+        //            taxable = (rateWithTax * qty) / (1 + (gstPercent / 100));
+        //        else
+        //            taxable = rateWithTax * qty;
+
+        //        var prodSgst = prod.ScgstRate.HasValue ? prod.ScgstRate.Value : (gstPercent / 2m);
+        //        weightedNumerator += taxable * prodSgst;
+        //        totalTaxable += taxable;
+        //    }
+
+        //    if (totalTaxable <= 0) return 0m;
+        //    return weightedNumerator / totalTaxable;
+        //}
 
         // Helper method to calculate CGST amount
         private decimal CalculateCgstAmount()
         {
             if (Model.SalesItems == null || Model.SalesItems.Count == 0)
                 return 0;
-
-            // Calculate CGST from each line item's product
-            decimal cgstTotal = 0;
+            // Calculate CGST from each line item's product by splitting TotalGstRate equally
+            decimal cgstTotal = 0m;
             foreach (var item in Model.SalesItems)
             {
-                if (item.Product?.CgstRate.HasValue == true)
-                {
-                    decimal qty = item.Quantity ?? 0;
-                    decimal rateWithTax = item.RateWithTax ?? 0;
+                var prod = item.Product;
+                decimal qty = item.Quantity ?? 0m;
+                decimal rateWithTax = item.RateWithTax ?? 0m;
+                decimal gstPercent = prod?.TotalGstRate ?? 0m;
 
-                    // Calculate rate without tax from rate with tax and product GST rate
-                    decimal rateWithoutTax = 0;
-                    if (item.Product.TotalGstRate.HasValue && rateWithTax > 0)
-                    {
-                        decimal gstPercent = item.Product.TotalGstRate.Value;
-                        rateWithoutTax = rateWithTax / (1 + (gstPercent / 100));
-                    }
+                decimal taxable = 0m;
+                if (gstPercent > 0 && rateWithTax > 0)
+                    taxable = (rateWithTax * qty) / (1 + (gstPercent / 100));
+                else
+                    taxable = rateWithTax * qty;
 
-                    decimal cgst = (qty * rateWithoutTax) * (item.Product.CgstRate.Value / 100);
-                    cgstTotal += cgst;
-                }
+                decimal cgst = 0m;
+                if (gstPercent > 0)
+                    cgst = taxable * (gstPercent / 2m) / 100m;
+
+                cgstTotal += cgst;
             }
 
             return cgstTotal;
@@ -513,27 +573,26 @@ namespace store_app_apis.Container
         {
             if (Model.SalesItems == null || Model.SalesItems.Count == 0)
                 return 0;
-
-            // Calculate SGST from each line item's product
-            decimal sgstTotal = 0;
+            // Calculate SGST from each line item's product by splitting TotalGstRate equally
+            decimal sgstTotal = 0m;
             foreach (var item in Model.SalesItems)
             {
-                if (item.Product?.ScgstRate.HasValue == true)  // Note: Using ScgstRate (SGST)
-                {
-                    decimal qty = item.Quantity ?? 0;
-                    decimal rateWithTax = item.RateWithTax ?? 0;
+                var prod = item.Product;
+                decimal qty = item.Quantity ?? 0m;
+                decimal rateWithTax = item.RateWithTax ?? 0m;
+                decimal gstPercent = prod?.TotalGstRate ?? 0m;
 
-                    // Calculate rate without tax from rate with tax and product GST rate
-                    decimal rateWithoutTax = 0;
-                    if (item.Product.TotalGstRate.HasValue && rateWithTax > 0)
-                    {
-                        decimal gstPercent = item.Product.TotalGstRate.Value;
-                        rateWithoutTax = rateWithTax / (1 + (gstPercent / 100));
-                    }
+                decimal taxable = 0m;
+                if (gstPercent > 0 && rateWithTax > 0)
+                    taxable = (rateWithTax * qty) / (1 + (gstPercent / 100));
+                else
+                    taxable = rateWithTax * qty;
 
-                    decimal sgst = (qty * rateWithoutTax) * (item.Product.ScgstRate.Value / 100);
-                    sgstTotal += sgst;
-                }
+                decimal sgst = 0m;
+                if (gstPercent > 0)
+                    sgst = taxable * (gstPercent / 2m) / 100m;
+
+                sgstTotal += sgst;
             }
 
             return sgstTotal;
@@ -577,22 +636,36 @@ namespace store_app_apis.Container
                 column.Item().Row(row =>
                 {
                     // Left side (50%): Declaration
-                    row.RelativeItem(0.5f).Container().Padding(5f)
+                    row.RelativeItem(0.80f).Container().Padding(5f)
                         .Column(declaration =>
                         {
                             declaration.Item().Text("Declaration").SemiBold().FontSize(10f);
                             declaration.Item().PaddingBottom(5f);
 
-                            declaration.Item().Text("1. All disputes and claims shall be settled under the jurisdiction of Ayodhya Court.")
-                                .FontSize(7f);
-                            declaration.Item().Text("2. Goods sold will not be taken back, but can be exchanged if in safe condition.")
-                                .FontSize(7f);
-                            declaration.Item().Text("3. We are not responsible for any damage or loss during transportation.")
-                                .FontSize(7f);
+                            // Render declarations from DB when available; otherwise keep existing defaults
+                            if (Model?.Declarations != null && Model.Declarations.Count > 0)
+                            {
+                                foreach (var decl in Model.Declarations)
+                                {
+                                    if (!string.IsNullOrWhiteSpace(decl.Declaration))
+                                    {
+                                        declaration.Item().Text(decl.Declaration).FontSize(7f);
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                declaration.Item().Text("All disputes and claims shall be settled under the jurisdiction of Court.")
+                                    .FontSize(7f);
+                                declaration.Item().Text("Goods sold will not be taken back, but can be exchanged if in safe condition.")
+                                    .FontSize(7f);
+                                declaration.Item().Text("We are not responsible for any damage or loss during transportation.")
+                                    .FontSize(7f);
+                            }
                         });
 
                     // Right side (50%): Authorised Signatory
-                    row.RelativeItem(0.5f).Container().Padding(5f)
+                    row.RelativeItem(0.20f).Container().Padding(5f)
                         .Column(signatory =>
                         {
                             signatory.Item().AlignRight().Text("Authorised Signatory").SemiBold().FontSize(10f);
@@ -605,7 +678,6 @@ namespace store_app_apis.Container
         {
             var headerStyle = TextStyle.Default.FontSize(9).FontColor(Colors.Black).SemiBold();
             var rowValuesStyle = TextStyle.Default.FontSize(8).FontColor(Colors.Black);
-
             container.PaddingVertical(5).Table(table =>
             {
                 table.ColumnsDefinition(columns =>
@@ -615,10 +687,9 @@ namespace store_app_apis.Container
                     columns.RelativeColumn(0.8f);   // GST Rate
                     columns.RelativeColumn(0.8f);   // Quantity
                     columns.RelativeColumn(0.8f);   // Per (Unit)
-                    columns.RelativeColumn(1f);   // Rate (w/o Tax)
-                    columns.RelativeColumn(1f);   // Rate (w/Tax)
+                    columns.RelativeColumn(1f);     // Rate (w/Tax)
+                    columns.RelativeColumn(1.2f);   // Total Amount (Inc. Tax)
                     columns.RelativeColumn(1.2f);   // Taxable Amount
-                    columns.RelativeColumn(1.2f);   // Total Amount
                 });
 
                 // Header row formatted correctly with full borders and background
@@ -631,7 +702,6 @@ namespace store_app_apis.Container
                     header.Cell().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Background(Colors.Grey.Lighten2).Padding(4).AlignRight().Text("Qty").Style(headerStyle);
                     header.Cell().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Background(Colors.Grey.Lighten2).Padding(4).AlignRight().Text("Rate (w/Tax)").Style(headerStyle);
                     header.Cell().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Background(Colors.Grey.Lighten2).Padding(4).AlignRight().Text("Amount").Style(headerStyle);
-                    header.Cell().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Background(Colors.Grey.Lighten2).Padding(4).AlignRight().Text("Rate (w/o Tax)").Style(headerStyle);
                     header.Cell().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Background(Colors.Grey.Lighten2).Padding(4).AlignRight().Text("Taxable Amt").Style(headerStyle);
 
                 });
@@ -641,8 +711,8 @@ namespace store_app_apis.Container
                 {
                     foreach (var item in items.Select((value, index) => new { Index = index + 1, Value = value }))
                     {
-                        decimal qty = item.Value.Quantity ?? 0;
-                        decimal rateWithTax = item.Value.RateWithTax ?? 0;
+                        decimal qty = item.Value.Quantity ?? 0m;
+                        decimal rateWithTax = item.Value.RateWithTax ?? 0m;
                         decimal total = qty * rateWithTax;
 
                         // Get product details from master table
@@ -652,16 +722,18 @@ namespace store_app_apis.Container
                         string gstRate = product?.TotalGstRate.HasValue == true ? $"{product.TotalGstRate:F2}%" : "N/A";
                         string unit = product?.Measurement ?? "N/A";
 
-                        // Calculate rate without tax from rate with tax and GST rate
-                        decimal rateWithoutTax = 0;
-                        if (product?.TotalGstRate.HasValue == true && rateWithTax > 0)
+                        // Calculate taxable amount using reverse-calculation from RateWithTax
+                        decimal gstPercent = product?.TotalGstRate ?? 0m;
+                        decimal taxableAmount = 0m;
+                        if (gstPercent > 0 && rateWithTax > 0)
                         {
-                            decimal gstPercent = product.TotalGstRate.Value;
-                            rateWithoutTax = rateWithTax / (1 + (gstPercent / 100));
+                            taxableAmount = (rateWithTax * qty) / (1 + (gstPercent / 100));
                         }
-
-                        // Calculate taxable amount
-                        decimal taxableAmount = qty * rateWithoutTax;
+                        else
+                        {
+                            // GST 0% or missing -> taxable equals gross
+                            taxableAmount = rateWithTax * qty;
+                        }
 
                         // Serial number
                         table.Cell().Element(CellStyle).AlignCenter().Text($"{item.Index}").Style(rowValuesStyle);
@@ -683,15 +755,10 @@ namespace store_app_apis.Container
                         // Rate (Inc. of Tax)
                         table.Cell().Element(CellStyle).AlignRight().Text($"₹{rateWithTax:F2}").Style(rowValuesStyle);
 
-
-                        // Total Amount
+                        // Total Amount (Inc. of Tax)
                         table.Cell().Element(CellStyle).AlignRight().Text($"₹{total:F2}").Style(rowValuesStyle);
-                        // Rate (Exc. of Tax)
-                        table.Cell().Element(CellStyle).AlignRight().Text($"₹{rateWithoutTax:F2}").Style(rowValuesStyle);
 
-
-
-                        // Taxable Amount (from database or calculated)
+                        // Taxable Amount (reverse-calculated from RateWithTax)
                         table.Cell().Element(CellStyle).AlignRight().Text($"₹{taxableAmount:F2}").Style(rowValuesStyle);
 
                     }

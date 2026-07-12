@@ -28,6 +28,25 @@ namespace store_app_apis.Container
 
             if (invoice == null)
                 return null;
+            // 📋 Load Declarations from tbl_company_declaration based on CompanyId
+            if (!string.IsNullOrWhiteSpace(invoice.CompanyId))
+            {
+                try
+                {
+                    var declarations = await _context.TblCompanyDeclarations
+                        .AsNoTracking()
+                        .Where(d => d.CompanyId == invoice.CompanyId && (d.Active == "Y" || d.Active == "True"))
+                        .OrderBy(d => d.Rec_Id)
+                        .ToListAsync();
+
+                    invoice.Declarations = declarations ?? new List<TblCompanyDeclaration>();
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[InvoiceRepository] Error fetching declarations: {ex.Message}");
+                    invoice.Declarations = new List<TblCompanyDeclaration>();
+                }
+            }
 
             // 📊 Populate Outstanding Due from tbl_customer_outstanding
             if (!string.IsNullOrWhiteSpace(invoice.CustomerId) && !string.IsNullOrWhiteSpace(invoice.CompanyId))

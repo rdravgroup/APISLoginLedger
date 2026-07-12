@@ -1,6 +1,0 @@
-Using launch settings from d:\App_Development\store-app-apis\Properties\launchSettings.json...
-[2026-02-12 18:07:57.794] [INF] ========================================
-[2026-02-12 18:07:57.835] [INF] Application Starting - CodeXClear App APIs
-[2026-02-12 18:07:57.837] [INF] Environment: Development
-[2026-02-12 18:07:57.839] [INF] ========================================
-[2026-02-12 18:07:58.125] [INF] Starting web host...

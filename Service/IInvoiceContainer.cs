@@ -15,5 +15,6 @@ public interface IInvoiceContainer
     Task<ResponseType> Save(InvoiceCreateDTO invoiceEntity, string? companyId, bool isSuperAdmin = false);
     Task<ResponseType> Remove(string invoiceno, string? companyId, bool isSuperAdmin = false);
 
-    
+    Task<bool> IsCompanySubscriptionActive(string? companyId);
+
 }

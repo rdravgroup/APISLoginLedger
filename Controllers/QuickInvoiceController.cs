@@ -50,17 +50,25 @@ namespace store_app_apis.Controllers
         // GET: api/QuickInvoice
         [HttpGet]
         [HttpGet("GetAll")]
-        public async Task<IActionResult> GetAll()
+        public async Task<IActionResult> GetAll(string companyId = null)
         {
-            var companyId = User?.FindFirst("CompanyId")?.Value;
+            var tokenCompanyId = User?.FindFirst("CompanyId")?.Value;
             var role = User?.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
             bool isSuper = string.Equals(role, "super_admin", StringComparison.OrdinalIgnoreCase);
 
             IQueryable<TblQuickInvoice> query = _context.TblQuickInvoices.OrderByDescending(q => q.CreatedAt);
             if (!isSuper)
             {
-                if (string.IsNullOrWhiteSpace(companyId)) return Ok(new { message = "Success", data = new List<QuickInvoiceDto>() });
-                query = query.Where(q => q.CompanyId == companyId).OrderByDescending(q => q.CreatedAt);
+                if (string.IsNullOrWhiteSpace(tokenCompanyId)) return Ok(new { message = "Success", data = new List<QuickInvoiceDto>() });
+                query = query.Where(q => q.CompanyId == tokenCompanyId).OrderByDescending(q => q.CreatedAt);
+            }
+            else
+            {
+                // super admin may filter by companyId if provided
+                if (!string.IsNullOrWhiteSpace(companyId))
+                {
+                    query = query.Where(q => q.CompanyId == companyId).OrderByDescending(q => q.CreatedAt);
+                }
             }
 
             var list = await query.ToListAsync();
@@ -71,24 +79,25 @@ namespace store_app_apis.Controllers
         // GET: api/QuickInvoice/5
         [HttpGet("{id:int}")]
         [HttpGet("GetById")]
-        public async Task<IActionResult> GetById(int id)
+        public async Task<IActionResult> GetById(int id, string companyId = null)
         {
-            var companyId = User?.FindFirst("CompanyId")?.Value;
+            var tokenCompanyId = User?.FindFirst("CompanyId")?.Value;
             var role = User?.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
             bool isSuper = string.Equals(role, "super_admin", StringComparison.OrdinalIgnoreCase);
 
             var entity = await _context.TblQuickInvoices.FindAsync(id);
             if (entity == null) return NotFound(new { message = "Invoice not found" });
-            if (!isSuper && entity.CompanyId != companyId) return NotFound(new { message = "Invoice not found" });
+            if (!isSuper && entity.CompanyId != tokenCompanyId) return NotFound(new { message = "Invoice not found" });
+            if (isSuper && !string.IsNullOrWhiteSpace(companyId) && entity.CompanyId != companyId) return NotFound(new { message = "Invoice not found" });
             return Ok(new { message = "Success", data = MapToDto(entity) });
         }
         // GET: api/QuickInvoice/bynumber/{number}
         [HttpGet("bynumber/{number}")]
-        public async Task<IActionResult> GetByNumber(string number)
+        public async Task<IActionResult> GetByNumber(string number, string companyId = null)
         {
             if (string.IsNullOrWhiteSpace(number)) return BadRequest("Quick invoice number is required.");
 
-            var companyId = User?.FindFirst("CompanyId")?.Value;
+            var tokenCompanyId = User?.FindFirst("CompanyId")?.Value;
             var role = User?.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
             bool isSuper = string.Equals(role, "super_admin", StringComparison.OrdinalIgnoreCase);
 
@@ -96,7 +105,8 @@ namespace store_app_apis.Controllers
                 .FirstOrDefaultAsync(q => q.QuickInvoiceNumber == number);
 
             if (entity == null) return NotFound(new { message = "Invoice not found" });
-            if (!isSuper && entity.CompanyId != companyId) return NotFound(new { message = "Invoice not found" });
+            if (!isSuper && entity.CompanyId != tokenCompanyId) return NotFound(new { message = "Invoice not found" });
+            if (isSuper && !string.IsNullOrWhiteSpace(companyId) && entity.CompanyId != companyId) return NotFound(new { message = "Invoice not found" });
 
             return Ok(new { message = "Success", data = MapToDto(entity) });
         }
@@ -104,13 +114,19 @@ namespace store_app_apis.Controllers
         // POST: api/QuickInvoice or api/QuickInvoice/Create
         [HttpPost]
         [HttpPost("Create")]
-        public async Task<IActionResult> Create([FromBody] CreateQuickInvoiceRequest req)
+        public async Task<IActionResult> Create([FromBody] CreateQuickInvoiceRequest req, string companyId = null)
         {
             if (req == null) return BadRequest(new { message = "Request body is required" });
 
             var quickNumber = await UniqueKeyGenerator.GenerateKeyAsync(_context, "QINV");
 
-            var companyId = User?.FindFirst("CompanyId")?.Value;
+            var tokenCompanyId = User?.FindFirst("CompanyId")?.Value;
+            var role = User?.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
+            bool isSuper = string.Equals(role, "super_admin", StringComparison.OrdinalIgnoreCase);
+
+            if (isSuper && string.IsNullOrWhiteSpace(companyId)) return BadRequest(new { message = "super_admin must select a company before creating quick invoices" });
+
+            var effectiveCompanyId = isSuper ? companyId : tokenCompanyId;
 
             var entity = new TblQuickInvoice
             {
@@ -120,7 +136,7 @@ namespace store_app_apis.Controllers
                 ItemsJson = JsonSerializer.Serialize(req.Items ?? new List<object>()),
                 GrandTotal = req.GrandTotal,
                 CreatedAt = DateTime.UtcNow,
-                CompanyId = companyId
+                CompanyId = effectiveCompanyId
             };
 
             _context.TblQuickInvoices.Add(entity);
@@ -133,11 +149,11 @@ namespace store_app_apis.Controllers
         // PUT: api/QuickInvoice/{id}  or api/QuickInvoice/Update
         [HttpPut("{id:int}")]
         [HttpPut("Update")]
-        public async Task<IActionResult> Update([FromBody] UpdateQuickInvoiceRequest req, int? id = null)
+        public async Task<IActionResult> Update([FromBody] UpdateQuickInvoiceRequest req, int? id = null, string companyId = null)
         {
             if (req == null) return BadRequest(new { message = "Request body is required" });
 
-            var companyId = User?.FindFirst("CompanyId")?.Value;
+            var tokenCompanyId = User?.FindFirst("CompanyId")?.Value;
             var role = User?.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
             bool isSuper = string.Equals(role, "super_admin", StringComparison.OrdinalIgnoreCase);
 
@@ -155,7 +171,8 @@ namespace store_app_apis.Controllers
 
             var entity = await _context.TblQuickInvoices.FindAsync(invoiceId.Value);
             if (entity == null) return NotFound(new { message = "Invoice not found" });
-            if (!isSuper && entity.CompanyId != companyId) return NotFound(new { message = "Invoice not found" });
+            if (!isSuper && entity.CompanyId != tokenCompanyId) return NotFound(new { message = "Invoice not found" });
+            if (isSuper && !string.IsNullOrWhiteSpace(companyId) && entity.CompanyId != companyId) return NotFound(new { message = "Invoice not found" });
 
             entity.InvoiceDate = req.InvoiceDate == default ? entity.InvoiceDate : req.InvoiceDate;
             entity.CustomerName = req.CustomerName ?? entity.CustomerName;
@@ -170,15 +187,17 @@ namespace store_app_apis.Controllers
 
         // DELETE: api/QuickInvoice/5
         [HttpDelete("{id:int}")]
-        public async Task<IActionResult> Delete(int id)
+        public async Task<IActionResult> Delete(int id, string companyId = null)
         {
-            var companyId = User?.FindFirst("CompanyId")?.Value;
+            var tokenCompanyId = User?.FindFirst("CompanyId")?.Value;
             var role = User?.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
             bool isSuper = string.Equals(role, "super_admin", StringComparison.OrdinalIgnoreCase);
 
             var entity = await _context.TblQuickInvoices.FindAsync(id);
             if (entity == null) return NotFound(new { message = "Invoice not found" });
-            if (!isSuper && entity.CompanyId != companyId) return NotFound(new { message = "Invoice not found" });
+            if (!isSuper && entity.CompanyId != tokenCompanyId) return NotFound(new { message = "Invoice not found" });
+            if (isSuper && string.IsNullOrWhiteSpace(companyId)) return BadRequest(new { message = "super_admin must select a company before deleting quick invoices" });
+            if (isSuper && !string.IsNullOrWhiteSpace(companyId) && entity.CompanyId != companyId) return NotFound(new { message = "Invoice not found" });
 
             _context.TblQuickInvoices.Remove(entity);
             await _context.SaveChangesAsync();

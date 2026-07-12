@@ -24,6 +24,10 @@ public interface ICompanyService
     Task<APIResponse> GetCompanyById(string companyId);
     Task<APIResponse> GetAllCompanies(bool includeInactive = false, string? searchByName = null);
     Task<APIResponse> GetActiveCompanies();
+    // Get companies according to requesting user's permissions
+    Task<APIResponse> GetCompaniesForUser(string username, bool includeInactive = false, string? searchByName = null);
+    // Get a single company while enforcing requesting user's permissions
+    Task<APIResponse> GetCompanyByIdForUser(string companyId, string username);
     // Company declaration CRUD
     Task<APIResponse> CreateCompanyDeclaration(CreateCompanyDeclarationRequest request, string createdByUsername, string clientIp);
     Task<APIResponse> UpdateCompanyDeclaration(UpdateCompanyDeclarationRequest request, string updatedByUsername, string clientIp);
@@ -95,6 +99,19 @@ public class CompanyService : ICompanyService
                 return response;
             }
 
+            // Permission: if requester is admin they may create only one company
+            var requester = await _context.TblUsers.FirstOrDefaultAsync(u => u.Email == createdByUsername || u.Username == createdByUsername);
+            if (requester != null && string.Equals(requester.Role, "admin", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.IsNullOrWhiteSpace(requester.CompanyId))
+                {
+                    _logger?.LogWarning($"[COMPANY-CREATE] Admin user already associated with a company: {requester.CompanyId}");
+                    response.Result = "fail";
+                    response.ErrorMessage = "Admin user can create only one company and is already associated with a company";
+                    return response;
+                }
+            }
+
             // Check if email already exists
             var existingEmail = await _context.TblCompaniesImproved
                 .FirstOrDefaultAsync(x => x.EmailId == request.EmailId);
@@ -138,12 +155,12 @@ public class CompanyService : ICompanyService
                 return response;
             }
 
-            // Create new company
+            // Create new company - default to INACTIVE until explicitly activated
             var company = new TblCompanyImproved
             {
                 CompanyId = companyId,
                 Name = request.Name,
-                Status = "active",
+                Status = "inactive",
                 EmailId = request.EmailId,
                 MobileNo = request.MobileNo,
                 AlternateMobile = request.AlternateMobile,
@@ -158,12 +175,38 @@ public class CompanyService : ICompanyService
                 Ifsc = request.Ifsc,
                 AccountAddress = request.AccountAddress,
                 CreatedDate = DateTime.UtcNow,
-                CreateIp = clientIp
+                CreateIp = clientIp,
+                // Ensure no update audit values on initial create
+                UpdatedDate = null,
+                UpdateIp = null
             };
 
             await _context.TblCompaniesImproved.AddAsync(company);
             await _context.SaveChangesAsync();
 
+            // If requester is admin or guest, associate the created company with the user.
+            // Guests are promoted to 'admin' when they create their first company.
+            try
+            {
+                if (requester != null)
+                {
+                    if (string.Equals(requester.Role, "admin", StringComparison.OrdinalIgnoreCase))
+                    {
+                        requester.CompanyId = companyId;
+                    }
+                    else if (string.Equals(requester.Role, "guest", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Promote guest to admin and associate the new company
+                        requester.CompanyId = companyId;
+                        requester.Role = "admin";
+                    }
+                    await _context.SaveChangesAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning($"[COMPANY-CREATE] Failed to associate company with user: {ex.Message}");
+            }
             _logger?.LogInformation($"[COMPANY-CREATE] Company created successfully with ID: {companyId}");
             var createdCompanyResponse = MapToResponse(company);
             response.Result = "pass";
@@ -210,6 +253,23 @@ public class CompanyService : ICompanyService
                 return response;
             }
 
+            // Permission: admin can update only their own company
+            var requester = await _context.TblUsers.FirstOrDefaultAsync(u => u.Email == updatedByUsername || u.Username == updatedByUsername);
+            if (requester == null)
+            {
+                response.Result = "fail";
+                response.ErrorMessage = "Requester not found";
+                return response;
+            }
+
+            if (string.Equals(requester.Role, "admin", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(requester.CompanyId, request.CompanyId, StringComparison.OrdinalIgnoreCase))
+            {
+                response.Result = "fail";
+                response.ErrorMessage = "Permission denied: admin can update only their company";
+                return response;
+            }
+
             // Check if new email already exists (if changing email)
             if (!string.IsNullOrWhiteSpace(request.EmailId) && request.EmailId != company.EmailId)
             {
@@ -238,44 +298,46 @@ public class CompanyService : ICompanyService
                 }
             }
 
-            // Update fields (only if provided)
-            if (!string.IsNullOrWhiteSpace(request.Name))
-                company.Name = request.Name;
-            if (!string.IsNullOrWhiteSpace(request.EmailId))
-                company.EmailId = request.EmailId;
-            if (!string.IsNullOrWhiteSpace(request.MobileNo))
-                company.MobileNo = request.MobileNo;
-            if (!string.IsNullOrWhiteSpace(request.AlternateMobile))
-                company.AlternateMobile = request.AlternateMobile;
-            if (!string.IsNullOrWhiteSpace(request.AddressDetails))
-                company.AddressDetails = request.AddressDetails;
-            if (!string.IsNullOrWhiteSpace(request.CountryCode))
-                company.CountryCode = request.CountryCode;
-            if (!string.IsNullOrWhiteSpace(request.CountryName))
-                company.CountryName = request.CountryName;
-            if (!string.IsNullOrWhiteSpace(request.StateCode))
-                company.StateCode = request.StateCode;
-            if (!string.IsNullOrWhiteSpace(request.StateName))
-                company.StateName = request.StateName;
-            if (!string.IsNullOrWhiteSpace(request.GstNumber))
-                company.GstNumber = request.GstNumber;
-            if (!string.IsNullOrWhiteSpace(request.BankName))
-                company.BankName = request.BankName;
-            if (!string.IsNullOrWhiteSpace(request.AccountNumber))
-                company.AccountNumber = request.AccountNumber;
-            if (!string.IsNullOrWhiteSpace(request.Ifsc))
-                company.Ifsc = request.Ifsc;
-            if (!string.IsNullOrWhiteSpace(request.AccountAddress))
-                company.AccountAddress = request.AccountAddress;
+            // Enforce single admin update rule:
+            // - Admin users are allowed to update company details only once. We use UpdatedDate as a proxy
+            //   for a prior update (if UpdatedDate != null then an edit has already occurred).
+            // - Super-admins can update without this restriction.
+            var isSuperAdmin = string.Equals(requester.Role, "super_admin", StringComparison.OrdinalIgnoreCase);
+            var isAdmin = string.Equals(requester.Role, "admin", StringComparison.OrdinalIgnoreCase);
+            if (isAdmin && company.UpdatedDate != null && !isSuperAdmin)
+            {
+                response.Result = "fail";
+                response.ErrorMessage = "Admin can update company details only once. Request super_admin for further changes.";
+                return response;
+            }
+
+            // FIX: null = skip field, non-null (even "") = update
+            if (request.Name != null) company.Name = request.Name;
+            if (request.EmailId != null) company.EmailId = request.EmailId;
+            if (request.MobileNo != null) company.MobileNo = request.MobileNo;
+            if (request.AlternateMobile != null) company.AlternateMobile = request.AlternateMobile;
+            if (request.AddressDetails != null) company.AddressDetails = request.AddressDetails;
+            if (request.CountryCode != null) company.CountryCode = request.CountryCode;
+            if (request.CountryName != null) company.CountryName = request.CountryName;
+            if (request.StateCode != null) company.StateCode = request.StateCode;
+            if (request.StateName != null) company.StateName = request.StateName;
+            if (request.GstNumber != null) company.GstNumber = request.GstNumber;
+            if (request.BankName != null) company.BankName = request.BankName;
+            if (request.AccountNumber != null) company.AccountNumber = request.AccountNumber;
+            if (request.Ifsc != null) company.Ifsc = request.Ifsc;
+            if (request.AccountAddress != null) company.AccountAddress = request.AccountAddress;
 
             company.UpdatedDate = DateTime.UtcNow;
             company.UpdateIp = clientIp;
 
             await _context.SaveChangesAsync();
 
-            _logger?.LogInformation($"[COMPANY-UPDATE] Company updated successfully: {request.CompanyId}");
+            _logger?.LogInformation($"[COMPANY-UPDATE] Updated: {request.CompanyId}");
+            // FIX: return updated entity so frontend refreshes without a second GET
+            var updatedData = MapToResponse(company);
             response.Result = "pass";
             response.ErrorMessage = $"Company '{company.Name}' updated successfully";
+            response.Data = updatedData;
             return response;
         }
         catch (Exception ex)
@@ -300,7 +362,7 @@ public class CompanyService : ICompanyService
         {
             if (request == null || string.IsNullOrWhiteSpace(request.CompanyId))
             {
-                _logger?.LogWarning($"[COMPANY-STATUS] Invalid company ID");
+                _logger?.LogWarning("[COMPANY-STATUS] Invalid company ID");
                 response.Result = "fail";
                 response.ErrorMessage = "Company ID is required";
                 return response;
@@ -317,7 +379,25 @@ public class CompanyService : ICompanyService
                 return response;
             }
 
-            // Validate status value
+            // Permission: only admin (for their own company) or super_admin can change status
+            var requester = await _context.TblUsers.FirstOrDefaultAsync(u => u.Email == changedByUsername || u.Username == changedByUsername);
+            if (requester == null)
+            {
+                response.Result = "fail";
+                response.ErrorMessage = "Requester not found";
+                return response;
+            }
+
+            var isSuperAdmin = string.Equals(requester.Role, "super_admin", StringComparison.OrdinalIgnoreCase);
+            var isAdmin = string.Equals(requester.Role, "admin", StringComparison.OrdinalIgnoreCase);
+            if (isAdmin && !string.Equals(requester.CompanyId, request.CompanyId, StringComparison.OrdinalIgnoreCase) && !isSuperAdmin)
+            {
+                response.Result = "fail";
+                response.ErrorMessage = "Permission denied: admin can change status only for their company";
+                return response;
+            }
+
+            // Validate status
             if (request.Status != "active" && request.Status != "inactive")
             {
                 _logger?.LogWarning($"[COMPANY-STATUS] Invalid status: {request.Status}");
@@ -326,31 +406,96 @@ public class CompanyService : ICompanyService
                 return response;
             }
 
-            // Check if already in desired status
-            if (company.Status == request.Status)
+            // PAYMENT GATE: must have a valid subscription to go active (skip check for super_admin)
+            if (string.Equals(request.Status, "active", StringComparison.OrdinalIgnoreCase) && !isSuperAdmin)
             {
-                _logger?.LogInformation($"[COMPANY-STATUS] Company already in {request.Status} status");
+                var hasPayment = await _context.TblSubscriptionPayments
+                    .AnyAsync(p => p.CompanyId == request.CompanyId
+                               && p.PaymentStatus == "captured"
+                               && p.AccessExpiryDate > DateTime.UtcNow);
+                if (!hasPayment)
+                {
+                    response.Result = "fail";
+                    response.ErrorMessage = "payment_required";
+                    response.Data = new { requiresPayment = true, companyId = request.CompanyId };
+                    return response;
+                }
+            }
+
+            // Check if already in desired status
+            if (string.Equals(company.Status, request.Status, StringComparison.OrdinalIgnoreCase))
+            {
                 response.Result = "fail";
                 response.ErrorMessage = $"Company is already {request.Status}";
                 return response;
             }
 
-            company.Status = request.Status;
-            company.UpdatedDate = DateTime.UtcNow;
-            company.UpdateIp = clientIp;
+            // Wrap status-change and related payment/voucher handling in a DB transaction to ensure atomicity
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                company.Status = request.Status;
 
-            await _context.SaveChangesAsync();
+                // If super_admin is deactivating the company, clear update audit and reset subscription payments
+                if (string.Equals(request.Status, "inactive", StringComparison.OrdinalIgnoreCase) && isSuperAdmin)
+                {
+                    company.UpdatedDate = null;
+                    company.UpdateIp = null;
 
-            _logger?.LogInformation($"[COMPANY-STATUS] Company status changed to {request.Status}: {request.CompanyId}");
-            response.Result = "pass";
-            response.ErrorMessage = $"Company status changed to '{request.Status}' successfully";
-            return response;
+                    // Reset subscription payment records for this company (don't delete)
+                    var payments = await _context.TblSubscriptionPayments
+                        .Where(p => p.CompanyId == request.CompanyId)
+                        .ToListAsync();
+                    if (payments != null && payments.Count > 0)
+                    {
+                        var now = DateTime.UtcNow;
+                        foreach (var p in payments)
+                        {
+                            p.PaymentStatus = "reset";
+                            p.VerificationStatus = "pending";
+                            p.GatewayOrderId = null;
+                            p.GatewayPaymentId = null;
+                            p.GatewaySignature = null;
+                            p.FailureReason = null;
+                            p.PaymentDate = null;
+                            p.AccessStartDate = null;
+                            p.AccessExpiryDate = null;
+                            p.UpdatedDate = now;
+                            p.Notes = (p.Notes ?? string.Empty) + " | reset by super_admin";
+                        }
+                    }
+
+                    // Do NOT delete voucher usage records. Keep audit trail intact.
+                }
+                else
+                {
+                    company.UpdatedDate = DateTime.UtcNow;
+                    company.UpdateIp = clientIp;
+                }
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+
+                _logger?.LogInformation($"[COMPANY-STATUS] Company status changed to {request.Status}: {request.CompanyId}");
+                response.Result = "pass";
+                response.ErrorMessage = $"Company status changed to '{request.Status}' successfully";
+                return response;
+            }
+            catch (Exception exTrans)
+            {
+                try { await transaction.RollbackAsync(); } catch { }
+                _logger?.LogError($"[COMPANY-STATUS] Transaction failed: {exTrans}");
+                response.Result = "fail";
+                response.ErrorMessage = $"Failed to change company status (transaction): {exTrans.Message}. {exTrans.InnerException?.Message ?? string.Empty}";
+                response.Data = null;
+                return response;
+            }
         }
         catch (Exception ex)
         {
-            _logger?.LogError($"[COMPANY-STATUS] Exception: {ex.Message}\nStackTrace: {ex.StackTrace}");
+            _logger?.LogError($"[COMPANY-STATUS] Exception: {ex}");
             response.Result = "fail";
-            response.ErrorMessage = $"Failed to change company status: {ex.Message}";
+            response.ErrorMessage = $"Failed to change company status: {ex.Message}. {ex.InnerException?.Message ?? string.Empty}";
             return response;
         }
     }
@@ -374,7 +519,7 @@ public class CompanyService : ICompanyService
 
             var company = await _context.TblCompaniesImproved
                 .FirstOrDefaultAsync(x => x.CompanyId == companyId);
-            
+
             if (company == null)
             {
                 _logger?.LogWarning($"[COMPANY-GET] Company not found: {companyId}");
@@ -457,6 +602,208 @@ public class CompanyService : ICompanyService
     public async Task<APIResponse> GetActiveCompanies()
     {
         return await GetAllCompanies(includeInactive: false);
+    }
+
+    /// <summary>
+    /// Get companies according to requesting user's permissions
+    /// - super_admin: returns all companies (delegates to GetAllCompanies)
+    /// - admin: returns only the company associated with the admin user
+    /// </summary>
+    public async Task<APIResponse> GetCompaniesForUser(string username, bool includeInactive = false, string? searchByName = null)
+    {
+        var response = new APIResponse();
+        try
+        {
+            if (string.IsNullOrWhiteSpace(username))
+            {
+                response.Result = "fail";
+                response.ErrorMessage = "Requester username is required";
+                return response;
+            }
+
+            var requester = await _context.TblUsers.FirstOrDefaultAsync(u => u.Email == username || u.Username == username);
+            if (requester == null)
+            {
+                response.Result = "fail";
+                response.ErrorMessage = "Requester not found";
+                return response;
+            }
+
+            if (string.Equals(requester.Role, "super_admin", StringComparison.OrdinalIgnoreCase))
+            {
+                // Super admin: return all companies
+                return await GetAllCompanies(includeInactive, searchByName);
+            }
+
+            // If guest user: return the demo company only (COMP00000)
+            if (string.Equals(requester.Role, "guest", StringComparison.OrdinalIgnoreCase))
+            {
+                const string demoCompanyId = "COMP00000";
+                var demo = await _context.TblCompaniesImproved.FirstOrDefaultAsync(c => c.CompanyId == demoCompanyId);
+                if (demo == null)
+                {
+                    response.Result = "pass";
+                    response.ErrorMessage = "Demo company not found";
+                    response.Data = new List<CompanyListResponse>();
+                    return response;
+                }
+
+                var list = new List<CompanyListResponse>
+                {
+                    new CompanyListResponse
+                    {
+                        CompanyId = demo.CompanyId,
+                        Name = demo.Name,
+                        Status = demo.Status,
+                        EmailId = demo.EmailId,
+                        MobileNo = demo.MobileNo,
+                        GstNumber = demo.GstNumber,
+                        CreatedDate = demo.CreatedDate
+                    }
+                };
+
+                response.Result = "pass";
+                response.ErrorMessage = $"Retrieved {list.Count} companies";
+                response.Data = list;
+                return response;
+            }
+
+            // Admin: return only their associated company
+            if (!string.Equals(requester.Role, "admin", StringComparison.OrdinalIgnoreCase))
+            {
+                response.Result = "fail";
+                response.ErrorMessage = "Permission denied";
+                return response;
+            }
+
+            if (string.IsNullOrWhiteSpace(requester.CompanyId))
+            {
+                response.Result = "pass";
+                response.ErrorMessage = "No company associated with admin user";
+                response.Data = new List<CompanyListResponse>();
+                return response;
+            }
+
+            var company = await _context.TblCompaniesImproved.FirstOrDefaultAsync(c => c.CompanyId == requester.CompanyId);
+            if (company == null)
+            {
+                response.Result = "pass";
+                response.ErrorMessage = "No company found for admin user";
+                response.Data = new List<CompanyListResponse>();
+                return response;
+            }
+
+            // Apply name filter if provided
+            if (!string.IsNullOrWhiteSpace(searchByName) && !company.Name.Contains(searchByName, StringComparison.OrdinalIgnoreCase))
+            {
+                response.Result = "pass";
+                response.ErrorMessage = "No companies match the search criteria";
+                response.Data = new List<CompanyListResponse>();
+                return response;
+            }
+
+            var companyList = new List<CompanyListResponse>
+            {
+                new CompanyListResponse
+                {
+                    CompanyId = company.CompanyId,
+                    Name = company.Name,
+                    Status = company.Status,
+                    EmailId = company.EmailId,
+                    MobileNo = company.MobileNo,
+                    GstNumber = company.GstNumber,
+                    CreatedDate = company.CreatedDate
+                }
+            };
+
+            response.Result = "pass";
+            response.ErrorMessage = $"Retrieved {companyList.Count} companies";
+            response.Data = companyList;
+            return response;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError($"[COMPANY-LIST-FOR-USER] Exception: {ex.Message}");
+            response.Result = "fail";
+            response.ErrorMessage = $"Failed to retrieve companies for user: {ex.Message}";
+            return response;
+        }
+    }
+
+    /// <summary>
+    /// Get single company while enforcing requesting user's permissions
+    /// - super_admin: allowed for any company
+    /// - admin: allowed only for their own company
+    /// </summary>
+    public async Task<APIResponse> GetCompanyByIdForUser(string companyId, string username)
+    {
+        var response = new APIResponse();
+        try
+        {
+            if (string.IsNullOrWhiteSpace(companyId))
+            {
+                response.Result = "fail";
+                response.ErrorMessage = "Company ID is required";
+                return response;
+            }
+
+            if (string.IsNullOrWhiteSpace(username))
+            {
+                response.Result = "fail";
+                response.ErrorMessage = "Requester username is required";
+                return response;
+            }
+
+            var requester = await _context.TblUsers.FirstOrDefaultAsync(u => u.Email == username || u.Username == username);
+            if (requester == null)
+            {
+                response.Result = "fail";
+                response.ErrorMessage = "Requester not found";
+                return response;
+            }
+
+            if (string.Equals(requester.Role, "super_admin", StringComparison.OrdinalIgnoreCase))
+            {
+                return await GetCompanyById(companyId);
+            }
+
+            // Allow guest users to view the demo company only
+            if (string.Equals(requester.Role, "guest", StringComparison.OrdinalIgnoreCase))
+            {
+                const string demoCompanyId = "COMP00000";
+                if (string.Equals(companyId, demoCompanyId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return await GetCompanyById(companyId);
+                }
+                response.Result = "fail";
+                response.ErrorMessage = "Permission denied";
+                return response;
+            }
+
+            // Admin users may view only their associated company
+            if (!string.Equals(requester.Role, "admin", StringComparison.OrdinalIgnoreCase))
+            {
+                response.Result = "fail";
+                response.ErrorMessage = "Permission denied";
+                return response;
+            }
+
+            if (string.IsNullOrWhiteSpace(requester.CompanyId) || !string.Equals(requester.CompanyId, companyId, StringComparison.OrdinalIgnoreCase))
+            {
+                response.Result = "fail";
+                response.ErrorMessage = "Permission denied: admin can view only their company";
+                return response;
+            }
+
+            return await GetCompanyById(companyId);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogError($"[COMPANY-GET-FOR-USER] Exception: {ex.Message}");
+            response.Result = "fail";
+            response.ErrorMessage = $"Failed to retrieve company: {ex.Message}";
+            return response;
+        }
     }
 
     /// <summary>

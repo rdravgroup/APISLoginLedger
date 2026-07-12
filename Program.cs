@@ -191,12 +191,27 @@ builder.Services.AddDbContext<StoreAppContext>(o => o.UseSqlServer(resolvedConnS
 
 builder.Services.AddScoped<InvoiceRepository>();
 builder.Services.AddScoped<InvoiceService>();
+builder.Services.AddScoped<SubscriptionService>();
 builder.Services.AddScoped<ICustomerLedgerService, CustomerLedgerService>();  // ✅ Customer Ledger (AR Module)
-builder.Services.AddScoped<ICustomerLedgerBackgroundService, CustomerLedgerBackgroundService>();  // ✅ Automated AR maintenance tasks
+builder.Services.AddScoped<ICustomerLedgerBackgroundService, CustomerLedgerBackgroundService>();
+builder.Services.AddScoped<IAuditService, AuditService>();  // ✅ Tenant audit logging
+builder.Services.AddScoped<IAiChatService, AiChatService>();
 
 
+// Payment Gateway — microservice-ready (add new gateways by implementing IGatewayProvider)
+builder.Services.AddHttpClient("razorpay");
+builder.Services.AddHttpClient("payu");
+builder.Services.AddHttpClient("stripe");
+builder.Services.AddScoped<IGatewayProvider, RazorpayProvider>();
+builder.Services.AddScoped<IGatewayProvider, PayUProvider>();
+builder.Services.AddScoped<IGatewayProvider, StripeProvider>();
+// ActiveGateway is read from appsettings.json PaymentSettings:ActiveGateway
+builder.Services.AddScoped<IPaymentService, PaymentService>();  // ✅ Automated AR maintenance tasks
+builder.Services.AddScoped<IVoucherService, VoucherService>();
 
+builder.Services.AddScoped<IPurchaseService, PurchaseService>();
 
+builder.Services.AddScoped<ISalesReturnService, SalesReturnService>();
 
 
 
@@ -520,6 +535,9 @@ QuestPDF.Settings.License = LicenseType.Community;  // ✅ Add this at the top
 try
 {
     Log.Information("Starting web host...");
+    // Service registrations must happen before builder.Build();
+    // The relevant services were already registered earlier in the startup sequence,
+    // so avoid modifying builder.Services here (it's read-only after Build()).
     app.Run();
     Log.Information("Web host stopped gracefully");
 }

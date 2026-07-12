@@ -70,5 +70,29 @@ public partial class TblProduct
     [Column("companyid")]
     public string? CompanyId { get; set; }
 
+
+
+
+    // --- PASTE INSIDE TblProduct class ---
+
+    [System.ComponentModel.DataAnnotations.Schema.Column("stock_qty")]
+    public decimal? StockQty { get; set; }
+
+    [System.ComponentModel.DataAnnotations.Schema.Column("min_stock_qty")]
+    public decimal? MinStockQty { get; set; }
+
+    [System.ComponentModel.DataAnnotations.Schema.Column("max_stock_qty")]
+    public decimal? MaxStockQty { get; set; }
+
+    [System.ComponentModel.DataAnnotations.Schema.Column("reorder_level")]
+    public decimal? ReorderLevel { get; set; }
+
+    [System.ComponentModel.DataAnnotations.Schema.Column("last_purchase_rate")]
+    public decimal? LastPurchaseRate { get; set; }
+
+    [System.ComponentModel.DataAnnotations.Schema.Column("last_purchase_date")]
+    public System.DateTime? LastPurchaseDate { get; set; }
+
+
 }
 

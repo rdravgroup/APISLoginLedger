@@ -44,5 +44,17 @@
         public string Remark { get; set; }
         public decimal? TotalAmt { get; set; }
 
+        // Approve / Lock — NEW. Needed so listinvoice can render current
+        // state; without these the list can never reflect approve/lock
+        // even though SalesReturnService correctly persists them.
+        public bool IsApproved { get; set; }
+        public string? ApprovedBy { get; set; }
+        public DateTime? ApprovedDate { get; set; }
+        public bool IsLocked { get; set; }
+        public string? LockedBy { get; set; }
+        public DateTime? LockedDate { get; set; }
+        public string? LockReason { get; set; }
+        public decimal TotalReturns { get; set; }
+
     }
 }

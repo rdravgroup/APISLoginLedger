@@ -11,12 +11,23 @@ namespace store_app_apis.Repos
         /// </summary>
         public static string ConvertAmountToWords(decimal amount)
         {
-            if (amount == 0) return "Zero Rupees";
+            if (amount == 0) return "zero rupees only";
 
-            int integerPart = (int)Math.Floor(amount);  // ✅ Extracts whole number part
-            string words = integerPart.ToWords();  // ✅ Converts integer part to words
+            long rupees = (long)Math.Floor(amount);
+            int paise = (int)Math.Round((amount - rupees) * 100);
 
-            return $"INR {words} Only";  // ✅ Ensures correct formatting
+            string rupeesWords = rupees > 0 ? rupees.ToWords() + " rupees" : string.Empty;
+            string paiseWords = paise > 0 ? paise.ToWords() + " paise" : string.Empty;
+
+            string result;
+            if (rupees > 0 && paise > 0)
+                result = $"{rupeesWords} and {paiseWords} only";
+            else if (rupees > 0)
+                result = $"{rupeesWords} only";
+            else
+                result = $"{paiseWords} only";
+
+            return result.ToLowerInvariant();
         }
 
         /// <summary>

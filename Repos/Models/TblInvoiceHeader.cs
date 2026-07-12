@@ -1,12 +1,18 @@
-﻿using Microsoft.EntityFrameworkCore;
+// api/Repos/Models/TblInvoiceHeader.cs
+// CHANGED: Added is_approved, approved_by, approved_date,
+//          is_locked, locked_by, locked_date, lock_reason, total_returns columns.
+// All other properties are unchanged from original.
+
+using Microsoft.EntityFrameworkCore;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
+
 namespace store_app_apis.Repos.Models;
 
 [Table("tbl_Invoice")]
-[PrimaryKey(nameof(InvoiceNumber))] // Single key
+[PrimaryKey(nameof(InvoiceNumber))]
 public partial class TblInvoiceHeader
 {
     [Column("invoice_year")]
@@ -79,30 +85,59 @@ public partial class TblInvoiceHeader
 
     [Column("ledger_id")]
     public long? LedgerId { get; set; }
+
     [Column("is_inactive")]
-    public bool IsInactive { get; set; } = false; // Soft delete flag: true = marked as inactive/deleted by user
+    public bool IsInactive { get; set; } = false;
 
-    // 📊 Outstanding & Payment Summary (Populated from tbl_customer_outstanding for PDF display)
-    [NotMapped] // Not stored in DB, calculated/populated dynamically
+    // ── NEW: Approval ────────────────────────────────────────────────────
+    [Column("is_approved")]
+    public bool IsApproved { get; set; } = false;
+
+    [Column("approved_by")]
+    [MaxLength(100)]
+    public string? ApprovedBy { get; set; }
+
+    [Column("approved_date")]
+    public DateTime? ApprovedDate { get; set; }
+
+    // ── NEW: Locking ─────────────────────────────────────────────────────
+    [Column("is_locked")]
+    public bool IsLocked { get; set; } = false;
+
+    [Column("locked_by")]
+    [MaxLength(100)]
+    public string? LockedBy { get; set; }
+
+    [Column("locked_date")]
+    public DateTime? LockedDate { get; set; }
+
+    [Column("lock_reason")]
+    [MaxLength(500)]
+    public string? LockReason { get; set; }
+
+    // ── NEW: Returns tracking ────────────────────────────────────────────
+    [Column("total_returns")]
     [Precision(18, 2)]
-    public decimal OutstandingDue { get; set; } = 0; // Outstanding amount from tbl_customer_outstanding
+    public decimal TotalReturns { get; set; } = 0;
 
-    [NotMapped] // Not stored in DB, calculated/populated dynamically
+    // ── NotMapped runtime fields (unchanged) ─────────────────────────────
+    [NotMapped]
     [Precision(18, 2)]
-    public decimal AdvancePayment { get; set; } = 0; // Advance/prepayment amount if any
+    public decimal OutstandingDue { get; set; } = 0;
 
-    // 🔁 Navigation properties
-    // Use TblCompanyImproved instead of CompanyDTONM to avoid keyless entity navigation conflicts
+    [NotMapped]
+    [Precision(18, 2)]
+    public decimal AdvancePayment { get; set; } = 0;
+
+    // ── Navigation properties (unchanged) ────────────────────────────────
     public TblCompanyImproved? Company { get; set; }
-    
-    // 👤 Foreign key relationship to TblCustomer
+
     [ForeignKey(nameof(CustomerId))]
     public TblCustomer? Customer { get; set; }
-    
-    // ✅ One-to-Many relationship with TblSalesProductinfo
+
     [InverseProperty(nameof(TblSalesProductinfo.InvoiceHeader))]
     public ICollection<TblSalesProductinfo> SalesItems { get; set; } = new List<TblSalesProductinfo>();
-     
 
+    [NotMapped]
+    public ICollection<TblCompanyDeclaration> Declarations { get; set; } = new List<TblCompanyDeclaration>();
 }
-

@@ -36,7 +36,8 @@ public class CompanyController : ControllerBase
     /// <param name="request">Company creation request with all required details</param>
     /// <returns>APIResponse with company ID if successful</returns>
     [HttpPost("create")]
-    [Authorize(Roles = "admin,super_admin")]
+    // Allow 'guest' users to create a company (they'll be upgraded to 'admin' on success)
+    [Authorize(Roles = "guest,admin,super_admin")]
     [ProducesResponseType(200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(401)]
@@ -82,7 +83,7 @@ public class CompanyController : ControllerBase
     /// <param name="request">Company update request with fields to update</param>
     /// <returns>APIResponse indicating success or failure</returns>
     [HttpPut("update")]
-    [Authorize(Roles = "admin,super_admin")]
+    [Authorize(Roles = "guest,admin,super_admin")]
     [ProducesResponseType(200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(401)]
@@ -130,7 +131,7 @@ public class CompanyController : ControllerBase
     /// <param name="request">Status change request with company ID and new status</param>
     /// <returns>APIResponse indicating success or failure</returns>
     [HttpPatch("status")]
-    [Authorize(Roles = "admin,super_admin")]
+    [Authorize(Roles = "guest,admin,super_admin")]
     [ProducesResponseType(200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(401)]
@@ -159,6 +160,11 @@ public class CompanyController : ControllerBase
             }
             else
             {
+                // If the service is signaling payment is required, return 402 Payment Required
+                if (string.Equals(response.ErrorMessage, "payment_required", StringComparison.OrdinalIgnoreCase))
+                {
+                    return StatusCode(402, response);
+                }
                 return BadRequest(response);
             }
         }
@@ -177,7 +183,7 @@ public class CompanyController : ControllerBase
     /// <param name="companyId">Company ID to retrieve</param>
     /// <returns>APIResponse with company details</returns>
     [HttpGet("{companyId}")]
-    [Authorize(Roles = "admin,super_admin")]
+    [Authorize(Roles = "guest,admin,super_admin")]
     [ProducesResponseType(200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(401)]
@@ -189,21 +195,25 @@ public class CompanyController : ControllerBase
 
         try
         {
+            // Log Authorization header and client IP to help diagnose 401s from clients
+            try
+            {
+                var authHeader = Request.Headers.ContainsKey("Authorization") ? Request.Headers["Authorization"].ToString() : "(none)";
+                var clientIp = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+                _logger.LogInformation($"[COMPANY-CTRL] Authorization header: {(string.IsNullOrWhiteSpace(authHeader) ? "(none)" : authHeader.Substring(0, Math.Min(80, authHeader.Length)))}");
+                _logger.LogInformation($"[COMPANY-CTRL] Client IP: {clientIp}");
+            }
+            catch { /* swallow logging errors */ }
+
             if (string.IsNullOrWhiteSpace(companyId))
             {
                 return BadRequest(new { result = "fail", errorMessage = "Company ID is required" });
             }
 
-            var response = await _companyService.GetCompanyById(companyId);
-            
-            if (response.Result == "pass")
-            {
-                return Ok(response);
-            }
-            else
-            {
-                return NotFound(response);
-            }
+            var requesterUsername = User.FindFirst(ClaimTypes.Email)?.Value ?? User.Identity?.Name ?? "unknown";
+            var response = await _companyService.GetCompanyByIdForUser(companyId, requesterUsername);
+            if (response.Result == "pass") return Ok(response);
+            return BadRequest(response);
         }
         catch (Exception ex)
         {
@@ -225,7 +235,7 @@ public class CompanyController : ControllerBase
     [ProducesResponseType(200)]
     [ProducesResponseType(401)]
     [ProducesResponseType(403)]
-    public async Task<IActionResult> GetAllCompanies([FromQuery] bool includeInactive = false, [FromQuery] string? searchByName = null)
+    public async Task<IActionResult> GetAllCompanies([FromQuery] bool includeInactive = true, [FromQuery] string? searchByName = null)
     {
         _logger.LogInformation($"[COMPANY-CTRL] Get all companies request, includeInactive: {includeInactive}, searchByName: {searchByName}");
 
@@ -248,7 +258,7 @@ public class CompanyController : ControllerBase
     /// </summary>
     /// <returns>APIResponse with list of active companies</returns>
     [HttpGet("list/active")]
-    [Authorize(Roles = "admin,super_admin")]
+    [Authorize(Roles = "guest,admin,super_admin")]
     [ProducesResponseType(200)]
     [ProducesResponseType(401)]
     [ProducesResponseType(403)]
@@ -258,8 +268,10 @@ public class CompanyController : ControllerBase
 
         try
         {
-            var response = await _companyService.GetActiveCompanies();
-            return Ok(response);
+            var requesterUsername = User.FindFirst(ClaimTypes.Email)?.Value ?? User.Identity?.Name ?? "unknown";
+            var response = await _companyService.GetCompaniesForUser(requesterUsername, includeInactive: false, searchByName: null);
+            if (response.Result == "pass") return Ok(response);
+            return BadRequest(response);
         }
         catch (Exception ex)
         {
@@ -274,7 +286,7 @@ public class CompanyController : ControllerBase
     /// Accessible by admin and super_admin
     /// </summary>
     [HttpPost("declaration/create")]
-    [Authorize(Roles = "admin,super_admin")]
+    [Authorize(Roles = "guest,admin,super_admin")]
     [ProducesResponseType(200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(401)]
@@ -310,7 +322,7 @@ public class CompanyController : ControllerBase
     /// Accessible by admin and super_admin
     /// </summary>
     [HttpPut("declaration/update")]
-    [Authorize(Roles = "admin,super_admin")]
+    [Authorize(Roles = "guest,admin,super_admin")]
     [ProducesResponseType(200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(401)]
@@ -346,7 +358,7 @@ public class CompanyController : ControllerBase
     /// Accessible by admin and super_admin
     /// </summary>
     [HttpDelete("declaration/delete/{recId}")]
-    [Authorize(Roles = "admin,super_admin")]
+    [Authorize(Roles = "guest,admin,super_admin")]
     [ProducesResponseType(200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(401)]

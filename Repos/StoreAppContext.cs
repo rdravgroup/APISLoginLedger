@@ -18,6 +18,46 @@ public partial class StoreAppContext : DbContext
     {
     }
 
+
+
+
+       public virtual DbSet<TblSalesReturn>     TblSalesReturns      { get; set; }
+        public virtual DbSet<TblSalesReturnItem> TblSalesReturnItems  { get; set; }
+
+
+    // --- PASTE INSIDE StoreAppContext class ---
+
+    ////public virtual DbSet<store_app_apis.Repos.Models.TblVendor> TblVendors { get; set; }
+    ////public virtual DbSet<store_app_apis.Repos.Models.TblPurchaseOrder> TblPurchaseOrders { get; set; }
+    ////public virtual DbSet<store_app_apis.Repos.Models.TblPurchaseOrderItem> TblPurchaseOrderItems { get; set; }
+    ////public virtual DbSet<store_app_apis.Repos.Models.TblPurchaseInvoice> TblPurchaseInvoices { get; set; }
+    ////public virtual DbSet<store_app_apis.Repos.Models.TblPurchaseInvoiceItem> TblPurchaseInvoiceItems { get; set; }
+    ////public virtual DbSet<store_app_apis.Repos.Models.TblPurchasePayment> TblPurchasePayments { get; set; }
+    ////public virtual DbSet<store_app_apis.Repos.Models.TblPurchaseReturn> TblPurchaseReturns { get; set; }
+    ////public virtual DbSet<store_app_apis.Repos.Models.TblPurchaseReturnItem> TblPurchaseReturnItems { get; set; }
+    ////public virtual DbSet<store_app_apis.Repos.Models.TblPurchaseLedger> TblPurchaseLedgers { get; set; }
+    ////public virtual DbSet<store_app_apis.Repos.Models.TblStockMovement> TblStockMovements { get; set; }
+    //public virtual DbSet<store_app_apis.Repos.Models.TblVendorRating> TblVendorRatings { get; set; }
+
+
+    // ── Purchase / Vendor Module ──────────────────────────────────────────
+    public virtual DbSet<TblVendor> TblVendors { get; set; } = null!;
+    public virtual DbSet<TblVendorRating> TblVendorRatings { get; set; } = null!;
+    public virtual DbSet<TblPurchaseOrder> TblPurchaseOrders { get; set; } = null!;
+    public virtual DbSet<TblPurchaseOrderItem> TblPurchaseOrderItems { get; set; } = null!;
+    public virtual DbSet<TblPurchaseInvoice> TblPurchaseInvoices { get; set; } = null!;
+    public virtual DbSet<TblPurchaseInvoiceItem> TblPurchaseInvoiceItems { get; set; } = null!;
+    public virtual DbSet<TblPurchasePayment> TblPurchasePayments { get; set; } = null!;
+    public virtual DbSet<TblPurchaseReturn> TblPurchaseReturns { get; set; } = null!;
+    public virtual DbSet<TblPurchaseReturnItem> TblPurchaseReturnItems { get; set; } = null!;
+    public virtual DbSet<TblPurchaseLedger> TblPurchaseLedgers { get; set; } = null!;
+    public virtual DbSet<TblStockMovement> TblStockMovements { get; set; } = null!;
+
+
+
+
+    // Map the SQL view
+    public DbSet<CompanySubscriptionStatus> CompanySubscriptionStatuses { get; set; }
     public DbSet<UniqueKeyTracker> UniqueKeyTrackers { get; set; } // ✅ Register the entity
     public DbSet<UniqueKeyTracker> TblUniqueKeyGenerators { get; set; } // ✅ Alias for company service
     public virtual DbSet<TblCompanyImproved> TblCompaniesImproved { get; set; } = null!;  // Single source of truth for company data
@@ -57,6 +97,12 @@ public partial class StoreAppContext : DbContext
     public virtual DbSet<TblCustomerOutstanding> TblCustomerOutstandings { get; set; }
     public virtual DbSet<TblCustomerPayment> TblCustomerPayments { get; set; }
     public virtual DbSet<TblPaymentAllocation> TblPaymentAllocations { get; set; }
+    public virtual DbSet<TblSubscriptionPayment> TblSubscriptionPayments { get; set; }
+    public virtual DbSet<TblVoucher> TblVouchers { get; set; }
+    public virtual DbSet<TblVoucherUsage> TblVoucherUsages { get; set; }
+    public virtual DbSet<TblPaymentConfig> TblPaymentConfigs { get; set; }
+    public virtual DbSet<store_app_apis.Repos.Models.TblPaymentGateway> TblPaymentGateways { get; set; }
+    public virtual DbSet<store_app_apis.Repos.Models.TblPaymentHistory> TblPaymentHistories { get; set; }
     public virtual DbSet<TblAgeingSnapshot> TblAgeingSnapshots { get; set; }
 
 
@@ -70,19 +116,23 @@ public partial class StoreAppContext : DbContext
 
     // Stay-updated subscribers
     public virtual DbSet<TblStayUpdated> TblStayUpdateds { get; set; }
+    // Visitor logs for site analytics
+    public virtual DbSet<VisitorLog> VisitorLogs { get; set; }
     // Broadcast records and metrics
     public virtual DbSet<TblBroadcast> TblBroadcasts { get; set; }
     // Contact us and service of interest
     public virtual DbSet<store_app_apis.Repos.Models.TblContactUs> TblContactUs { get; set; }
     public virtual DbSet<store_app_apis.Repos.Models.TblServiceOfInterest> TblServiceOfInterests { get; set; }
 
+    public virtual DbSet<TblAuditLog> TblAuditLogs { get; set; }  // ✅ Tenant audit log
 
+    //////////////////////////////////################################payment###############///////////////////
 
 
     /// <param name="modelBuilder"></param>
     //    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     //#warning To protect potentially sensitive information in your connection string, you should move it out of source code. You can avoid scaffolding the connection string by using the Name= syntax to read it from configuration - see https://go.microsoft.com/fwlink/?linkid=2131148. For more guidance on storing connection strings, see https://go.microsoft.com/fwlink/?LinkId=723263.
-    //        => optionsBuilder.UseSqlServer("Server=tcp:SANJU\\MSSQLSERVER_2022;Initial Catalog=test_db;Persist Security Info=True;User ID=sa;Password=Di@251521;TrustServerCertificate=True;");
+    //        => optionsBuilder.UseSqlServer("Server=tcp:db48413.public.databaseasp.net,1433;Initial Catalog=db48413;Persist Security Info=True;User ID=db48413;Password=4f#FpX9_-3mE;TrustServerCertificate=True;");
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<UniqueKeyTracker>().ToTable("UniqueKeyTracker"); // ✅ Map to table
@@ -170,6 +220,54 @@ public partial class StoreAppContext : DbContext
                 .HasMaxLength(20)
                 .HasColumnName("update_ip");
           });
+
+        // VisitorLog mapping
+        modelBuilder.Entity<VisitorLog>(entity =>
+        {
+            entity.ToTable("VisitorLogs");
+            entity.HasKey(e => e.Id);
+
+            entity.Property(e => e.Id).HasColumnName("Id").ValueGeneratedOnAdd();
+
+            entity.Property(e => e.SessionId)
+                .HasMaxLength(64)
+                .IsRequired()
+                .HasColumnName("SessionId");
+
+            entity.Property(e => e.IsNewSession)
+                .HasColumnName("IsNewSession")
+                .HasDefaultValue(false);
+
+            entity.Property(e => e.PageUrl)
+                .HasMaxLength(256)
+                .HasColumnName("PageUrl");
+
+            entity.Property(e => e.Referrer)
+                .HasMaxLength(512)
+                .HasColumnName("Referrer");
+
+            entity.Property(e => e.UserAgent)
+                .HasMaxLength(512)
+                .HasColumnName("UserAgent");
+
+            entity.Property(e => e.IpAddress)
+                .HasMaxLength(64)
+                .HasColumnName("IpAddress");
+
+            entity.Property(e => e.VisitedAt)
+                .HasColumnName("VisitedAt")
+                .HasColumnType("datetime2")
+                .HasDefaultValueSql("(getutcdate())");
+
+            entity.Property(e => e.IsBot)
+                .HasColumnName("IsBot")
+                .HasDefaultValue(false);
+
+            entity.HasIndex(e => e.SessionId);
+            entity.HasIndex(e => e.VisitedAt);
+            entity.HasIndex(e => e.IsBot);
+            entity.HasIndex(e => e.IsNewSession);
+        });
 
 
         modelBuilder.Entity<TblProduct>(entity =>
@@ -642,6 +740,64 @@ public partial class StoreAppContext : DbContext
             entity.Property(e => e.ErrorSummary).HasColumnName("error_summary").HasMaxLength(2000).IsUnicode(false);
             entity.HasIndex(e => e.CreatedDate);
         });
+
+
+        // Voucher tables mapping
+        modelBuilder.Entity<TblVoucher>(entity =>
+        {
+            entity.ToTable("tbl_voucher");
+            entity.HasKey(e => e.VoucherId);
+            entity.HasIndex(e => e.VoucherCode).IsUnique();
+            entity.Property(e => e.DiscountValue).HasColumnType("decimal(10,2)");
+            entity.Property(e => e.CreatedDate).HasColumnType("datetime").HasDefaultValueSql("(getutcdate())");
+            entity.Property(e => e.ExpiryDate).HasColumnType("datetime");
+            entity.Property(e => e.UpdatedDate).HasColumnType("datetime");
+        });
+
+        modelBuilder.Entity<TblVoucherUsage>(entity =>
+        {
+            entity.ToTable("tbl_voucher_usage");
+            entity.HasKey(e => e.UsageId);
+            entity.Property(e => e.DiscountApplied).HasColumnType("decimal(10,2)");
+            entity.Property(e => e.OriginalAmount).HasColumnType("decimal(10,2)");
+            entity.Property(e => e.FinalAmount).HasColumnType("decimal(10,2)");
+            entity.Property(e => e.UsedDate).HasColumnType("datetime").HasDefaultValueSql("(getutcdate())");
+            entity.Property(e => e.AccessStartDate).HasColumnType("datetime");
+            entity.Property(e => e.AccessExpiryDate).HasColumnType("datetime");
+            entity.HasOne(u => u.Voucher).WithMany(v => v.Usages)
+                  .HasForeignKey(u => u.VoucherId);
+            entity.HasOne(u => u.Company).WithMany()
+                  .HasForeignKey(u => u.CompanyId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<TblPaymentConfig>(entity =>
+        {
+            entity.ToTable("tbl_payment_config");
+            entity.HasKey(e => e.Id);
+            entity.HasIndex(e => e.ConfigKey).IsUnique();
+            entity.Property(e => e.CreatedDate).HasColumnType("datetime").HasDefaultValueSql("(getutcdate())");
+            entity.Property(e => e.UpdatedDate).HasColumnType("datetime");
+        });
+
+        // Subscription payment mapping
+        modelBuilder.Entity<TblSubscriptionPayment>(entity =>
+        {
+            entity.ToTable("tbl_subscription_payment");
+            entity.HasKey(e => e.PaymentId);
+            entity.Property(e => e.Amount).HasColumnType("decimal(10,2)");
+            entity.Property(e => e.CreatedDate).HasColumnType("datetime").HasDefaultValueSql("(getutcdate())");
+            entity.Property(e => e.PaymentDate).HasColumnType("datetime");
+            entity.Property(e => e.AccessStartDate).HasColumnType("datetime");
+            entity.Property(e => e.AccessExpiryDate).HasColumnType("datetime");
+            entity.Property(e => e.ReminderSentDate).HasColumnType("datetime");
+            entity.Property(e => e.UpdatedDate).HasColumnType("datetime");
+            entity.HasOne(p => p.Company).WithMany()
+                  .HasForeignKey(p => p.CompanyId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<CompanySubscriptionStatus>()
+               .ToView("vw_CompanySubscriptionStatus") // SQL view name
+               .HasNoKey(); // Views usually don’t have a primary key
 
         OnModelCreatingPartial(modelBuilder);
     }

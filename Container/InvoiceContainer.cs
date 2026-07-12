@@ -24,6 +24,21 @@ namespace store_app_apis.Container
             this.mapper = mapper;
             this._logger = _logger;
         }
+
+
+        public async Task<bool> IsCompanySubscriptionActive(string? companyId)
+        {
+            if (string.IsNullOrWhiteSpace(companyId)) return false;
+
+            var subscription = await (
+                from p in _DBContext.CompanySubscriptionStatuses // mapped to your view
+                where p.CompanyId == companyId
+                select p
+            ).FirstOrDefaultAsync();
+
+            return subscription != null && subscription.SubscriptionStatus == "Active";
+        }
+
         public async Task<List<InvoiceFlatDto>> GetAllInvoicesWithCompanyCustomer(string? companyId, bool isSuperAdmin = false)
         {
             using var perfTracker = LogHelper.TrackPerformance(_logger, "GetAllInvoicesWithCompanyCustomer");
@@ -79,7 +94,17 @@ namespace store_app_apis.Container
                         DispThrough = a.DispatchedThrough,
                         DelNote = a.DeliveryNote,
                         Remark = a.Remark,
-                        TotalAmt = a.TotalAmount
+                        TotalAmt = a.TotalAmount,
+
+                        // Approve / Lock — NEW
+                        IsApproved = a.IsApproved,
+                        ApprovedBy = a.ApprovedBy,
+                        ApprovedDate = a.ApprovedDate,
+                        IsLocked = a.IsLocked,
+                        LockedBy = a.LockedBy,
+                        LockedDate = a.LockedDate,
+                        LockReason = a.LockReason,
+                        TotalReturns = a.TotalReturns
                     }).ToListAsync();
 
                 // Apply company filter if not super admin
@@ -217,6 +242,27 @@ namespace store_app_apis.Container
                                 if (invoiceEntity == null)
                                 {
                                     return response;
+                                }
+
+                                // Lock guard: a locked invoice cannot be edited until explicitly unlocked.
+                                // Only applies to edits (InvoiceNumber already set) — new invoice creation
+                                // is never blocked since there is nothing to lock yet.
+                                if (!string.IsNullOrWhiteSpace(invoiceEntity.InvoiceNumber))
+                                {
+                                    var lockCheck = await _DBContext.TblInvoicesHeaders.AsNoTracking()
+                                        .Where(h => h.InvoiceNumber == invoiceEntity.InvoiceNumber)
+                                        .Select(h => new { h.IsLocked, h.LockReason })
+                                        .FirstOrDefaultAsync();
+                                    if (lockCheck != null && lockCheck.IsLocked)
+                                    {
+                                        LogHelper.LogWarn(_logger, "Attempt to edit a locked invoice", "SAVE_INVOICE",
+                                            new { invoiceNumber = invoiceEntity.InvoiceNumber, lockReason = lockCheck.LockReason });
+                                        response.Result = ResponseConstants.Failure;
+                                        response.Message = string.IsNullOrWhiteSpace(lockCheck.LockReason)
+                                            ? "This invoice is locked and cannot be edited."
+                                            : $"This invoice is locked and cannot be edited. Reason: {lockCheck.LockReason}";
+                                        return response;
+                                    }
                                 }
 
                                 await using var dbTransaction = await _DBContext.Database.BeginTransactionAsync();
@@ -517,9 +563,27 @@ namespace store_app_apis.Container
                     {
                         LogHelper.LogWarn(_logger, "Attempt to remove invoice from different company", "REMOVE_INVOICE", 
                             new { invoiceno, companyId });
+                        await dbtransaction.RollbackAsync();
                         return new ResponseType() { Result = ResponseConstants.Failure, KyValue = invoiceno, Message = "Unauthorized" };
                     }
-                    
+
+                    // Lock guard: a locked invoice cannot be deleted until explicitly unlocked.
+                    if (_data != null && _data.IsLocked)
+                    {
+                        LogHelper.LogWarn(_logger, "Attempt to remove a locked invoice", "REMOVE_INVOICE",
+                            new { invoiceno, lockReason = _data.LockReason });
+                        await dbtransaction.RollbackAsync();
+                        return new ResponseType()
+                        {
+                            Result = ResponseConstants.Failure,
+                            KyValue = invoiceno,
+                            Message = string.IsNullOrWhiteSpace(_data.LockReason)
+                                ? "This invoice is locked and cannot be deleted."
+                                : $"This invoice is locked and cannot be deleted. Reason: {_data.LockReason}"
+                        };
+                    }
+
+
                     if (_data != null)
                     {
                         if (isSuperAdmin)

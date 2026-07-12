@@ -4,6 +4,7 @@ using System.Drawing.Imaging;
 using System.IO;
 using ZXing;
 using ZXing.Common;
+using System.Runtime.Versioning;
 
 namespace store_app_apis.Service
 {
@@ -11,6 +12,7 @@ namespace store_app_apis.Service
     /// Service to generate Code128 barcodes using ZXing.Net library
     /// Works in .NET Core using BarcodeWriterPixelData
     /// </summary>
+    [SupportedOSPlatform("windows")]
     public class TrueBarcodeService
     {
         private const string LogPath = @"C:\Logs\barcode.log";
@@ -19,7 +21,7 @@ namespace store_app_apis.Service
         {
             try
             {
-                string logDir = Path.GetDirectoryName(LogPath);
+                string logDir = Path.GetDirectoryName(LogPath) ?? Path.GetTempPath();
                 if (!Directory.Exists(logDir))
                     Directory.CreateDirectory(logDir);
 

@@ -113,7 +113,7 @@ namespace store_app_apis.Container
                     canUpdate = true;
                     logger?.LogInformation($"[UPDATE-PROFILE] User updating own profile");
                 }
-                else if (requesterLevel < targetLevel)
+                else if (requesterLevel <= targetLevel)
                 {
                     // Higher-level role (lower number) can update lower-level role (higher number)
                     canUpdate = true;

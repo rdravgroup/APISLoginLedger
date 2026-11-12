@@ -130,6 +130,12 @@ namespace store_app_apis.Service
             string reconciledBy, string ipAddress);
 
         /// <summary>
+        /// Reverse/cancel an invoice while preserving the original ledger history for audit trails.
+        /// </summary>
+        Task<APIResponse> ReverseInvoiceLedger(string companyId, string invoiceNumber,
+            string reversedBy, string ipAddress);
+
+        /// <summary>
         /// Revert/Delete payment - mark as inactive and reverse all allocations
         /// </summary>
         Task<APIResponse> RevertPayment(string companyId, string paymentNumber, 
@@ -194,6 +200,9 @@ namespace store_app_apis.Service
     {
         [JsonPropertyName("customerId")]
         public string? CustomerId { get; set; }
+
+        [JsonPropertyName("invoiceNumber")]
+        public string? InvoiceNumber { get; set; }
 
         [JsonPropertyName("paymentAmount")]
         public decimal Amount { get; set; }
@@ -299,8 +308,17 @@ namespace store_app_apis.Service
         public bool NeverPaid { get; set; } = false; // Customers who have never made a payment
 
         // ===== CUSTOMER FILTERS =====
+        [JsonPropertyName("customerId")]
+        public string? CustomerId { get; set; }
+
         [JsonPropertyName("customerName")]
         public string? CustomerName { get; set; } = null; // Search by customer name (partial match)
+
+        [JsonPropertyName("fromDate")]
+        public DateTime? FromDate { get; set; }
+
+        [JsonPropertyName("toDate")]
+        public DateTime? ToDate { get; set; }
 
         [JsonPropertyName("customerCompany")]
         public string? CustomerCompany { get; set; } = null; // Search by company name (partial match)
@@ -331,6 +349,24 @@ namespace store_app_apis.Service
 
         [JsonPropertyName("totalPaid")]
         public decimal TotalPaid { get; set; }
+
+        [JsonPropertyName("totalReturns")]
+        public decimal TotalReturns { get; set; }
+
+        [JsonPropertyName("totalRefunds")]
+        public decimal TotalRefunds { get; set; }
+
+        [JsonPropertyName("invoiceCount")]
+        public int InvoiceCount { get; set; }
+
+        [JsonPropertyName("openInvoiceCount")]
+        public int OpenInvoiceCount { get; set; }
+
+        [JsonPropertyName("paymentCount")]
+        public int PaymentCount { get; set; }
+
+        [JsonPropertyName("daysOutstanding")]
+        public int DaysOutstanding { get; set; }
 
         [JsonPropertyName("outstanding")]
         public decimal Outstanding { get; set; }
@@ -406,6 +442,24 @@ namespace store_app_apis.Service
         [JsonPropertyName("totalPaid")]
         public decimal TotalPaid { get; set; }
 
+        [JsonPropertyName("totalReturns")]
+        public decimal TotalReturns { get; set; }
+
+        [JsonPropertyName("totalRefunds")]
+        public decimal TotalRefunds { get; set; }
+
+        [JsonPropertyName("invoiceCount")]
+        public int InvoiceCount { get; set; }
+
+        [JsonPropertyName("openInvoiceCount")]
+        public int OpenInvoiceCount { get; set; }
+
+        [JsonPropertyName("paymentCount")]
+        public int PaymentCount { get; set; }
+
+        [JsonPropertyName("daysOutstanding")]
+        public int DaysOutstanding { get; set; }
+
         // Ageing Buckets
         [JsonPropertyName("current_0_30")]
         public decimal Current_0_30 { get; set; }
@@ -431,6 +485,9 @@ namespace store_app_apis.Service
 
         [JsonPropertyName("averageDaysToPay")]
         public int AverageDaysToPay { get; set; }
+
+        [JsonPropertyName("outstandingInvoices")]
+        public List<OutstandingInvoiceDTO>? OutstandingInvoices { get; set; }
     }
 
     public class OutstandingInvoiceDTO
@@ -746,3 +803,4 @@ namespace store_app_apis.Service
         public DateTime? UpdateDateUtc { get; set; }
     }
 }
+

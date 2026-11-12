@@ -1,4 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using Microsoft.EntityFrameworkCore;
 using store_app_apis.Repos.Models;
@@ -29,10 +29,50 @@ public class TblSalesProductinfo
     [Column("rate_with_tax")]
     [Precision(18, 3)]
     public decimal? RateWithTax { get; set; }
+    [Column("rate_without_tax")]
+    [Precision(18, 3)]
+    public decimal? RateWithoutTax { get; set; }
 
     [Column("amount")]
     [Precision(18, 3)]
     public decimal? Amount { get; set; }
+    [Column("item_discount_value")]
+    [Precision(18, 2)]
+    public decimal? ItemDiscountValue { get; set; }
+    [Column("item_discount_type")]
+    [StringLength(20)]
+    public string? ItemDiscountType { get; set; }
+[Column("taxable_amount")]
+    [Precision(18, 3)]
+    public decimal? TaxableAmount { get; set; }
+
+    [Column("gst_rate")]
+    [Precision(5, 2)]
+    public decimal? GstRate { get; set; }
+
+    [Column("cgst_rate")]
+    [Precision(5, 2)]
+    public decimal? CgstRate { get; set; }
+
+    [Column("sgst_rate")]
+    [Precision(5, 2)]
+    public decimal? SgstRate { get; set; }
+
+    [Column("igst_rate")]
+    [Precision(5, 2)]
+    public decimal? IgstRate { get; set; }
+
+    [Column("cgst_amount")]
+    [Precision(18, 2)]
+    public decimal? CgstAmount { get; set; }
+
+    [Column("sgst_amount")]
+    [Precision(18, 2)]
+    public decimal? SgstAmount { get; set; }
+
+    [Column("igst_amount")]
+    [Precision(18, 2)]
+    public decimal? IgstAmount { get; set; }
 
     [Column("create_date")]
     public DateTime? CreateDate { get; set; }
@@ -72,3 +112,6 @@ public class TblSalesProductinfo
     [ForeignKey(nameof(ProductId))]
     public TblProduct? Product { get; set; }
 }
+
+
+

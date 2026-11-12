@@ -557,6 +557,7 @@ namespace store_app_apis.Container
                 Role = user.Role,
                 Isactive = user.Isactive,
                 Islocked = user.Islocked,
+                  MustChangePassword = user.MustChangePassword,
                 FailAttempt = user.Failattempt,
                 Address = user.Address,
                 CreateDate = user.CreatedAt,
@@ -1163,6 +1164,138 @@ namespace store_app_apis.Container
             return response;
         }
 
+        public async Task<APIResponse> CreateManagedUser(string requestedByUsername, CreateManagedUserRequest request, string? clientIp, string applicationUrl)
+        {
+            var response = new APIResponse();
+            var requester = await context.TblUsers.FirstOrDefaultAsync(user =>
+                user.Email == requestedByUsername || user.Username == requestedByUsername);
+            if (requester == null || !string.Equals(requester.Role, "super_admin", StringComparison.OrdinalIgnoreCase))
+            {
+                response.Result = "fail";
+                response.ErrorMessage = "Only a super admin can create users.";
+                return response;
+            }
+
+            var email = request.Email.Trim().ToLowerInvariant();
+            if (await context.TblUsers.AnyAsync(user => user.Email == email))
+            {
+                response.Result = "fail";
+                response.ErrorMessage = "A user with this email already exists.";
+                return response;
+            }
+
+            var baseUsername = new string(request.Name.Trim().ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
+            if (baseUsername.Length < 3) baseUsername = "user";
+            baseUsername = baseUsername[..Math.Min(baseUsername.Length, 35)];
+            string username;
+            do
+            {
+                username = $"{baseUsername}{RandomNumberGenerator.GetInt32(1000, 10000)}";
+            }
+            while (await context.TblUsers.AnyAsync(user => user.Username == username));
+
+            var temporaryPassword = GenerateTemporaryPassword();
+            var user = new TblUser
+            {
+                Username = username,
+                Name = request.Name.Trim(),
+                Email = email,
+                Phone = request.Phone?.Trim(),
+                CompanyId = string.IsNullOrWhiteSpace(request.CompanyId) ? requester.CompanyId : request.CompanyId.Trim(),
+                Role = request.Role.Trim(),
+                Password = BCrypt.Net.BCrypt.HashPassword(temporaryPassword),
+                Isactive = true,
+                Islocked = false,
+                Failattempt = 0,
+                AuthProvider = "Email/Password",
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+                MustChangePassword = true
+            };
+
+            await context.TblUsers.AddAsync(user);
+            await context.SaveChangesAsync();
+            await UpdatePWDManager(username, temporaryPassword);
+
+            try
+            {
+                await emailService.SendEmail(new Mailrequest
+                {
+                    ToEmail = user.Email,
+                    Subject = "Your account credentials",
+                    Body = $"<div style='font-family:Arial,sans-serif;max-width:620px;margin:auto;color:#24324a'><div style='background:#4338ca;color:#fff;padding:24px;border-radius:12px 12px 0 0'><h2 style='margin:0'>Welcome to CodeXClear</h2><p style='margin:8px 0 0;opacity:.9'>Your account is ready</p></div><div style='border:1px solid #e2e8f0;border-top:0;padding:24px;border-radius:0 0 12px 12px'><p>Hello {System.Net.WebUtility.HtmlEncode(user.Name)},</p><p>An account has been created for you. Use the credentials below to sign in:</p><table style='border-collapse:collapse;width:100%;margin:18px 0'><tr><td style='padding:10px;background:#f8fafc;font-weight:bold'>Login ID</td><td style='padding:10px;background:#f8fafc'>{System.Net.WebUtility.HtmlEncode(username)}</td></tr><tr><td style='padding:10px;background:#f8fafc;font-weight:bold'>Temporary password</td><td style='padding:10px;background:#f8fafc'>{System.Net.WebUtility.HtmlEncode(temporaryPassword)}</td></tr></table><p><a href='{System.Net.WebUtility.HtmlEncode(applicationUrl)}' style='display:inline-block;background:#4338ca;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:bold'>Open CodeXClear</a></p><p style='color:#64748b;font-size:13px'>For security, you must change the temporary password immediately after your first login.</p><p style='color:#64748b;font-size:12px'>If you did not expect this account, contact your administrator.</p></div></div>"
+                });
+            }
+            catch (Exception ex)
+            {
+                logger?.LogWarning(ex, "User created but credential email failed for {Email}", user.Email);
+            }
+
+            response.Result = "pass";
+            response.ErrorMessage = "User created and credentials emailed.";
+            response.Data = new { username, email = user.Email, temporaryPasswordSent = true };
+            return response;
+        }
+
+        public async Task<List<TblRole>> GetAssignableRoles(string username)
+        {
+            var requester = await context.TblUsers.FirstOrDefaultAsync(user => user.Email == username || user.Username == username);
+            var requesterRole = requester == null ? null : await context.TblRoles.FirstOrDefaultAsync(role => role.Code == requester.Role);
+            var level = requesterRole?.RoleLevel ?? 10;
+            return await context.TblRoles.AsNoTracking()
+                .Where(role => role.Status != false && (role.RoleLevel ?? 10) >= level)
+                .OrderBy(role => role.RoleLevel).ThenBy(role => role.Name)
+                .ToListAsync();
+        }
+
+        public async Task<APIResponse> UpdateManagedUser(string requestedByUsername, UpdateManagedUserRequest request)
+        {
+            var response = new APIResponse();
+            var requester = await context.TblUsers.FirstOrDefaultAsync(user => user.Email == requestedByUsername || user.Username == requestedByUsername);
+            if (requester == null || !string.Equals(requester.Role, "super_admin", StringComparison.OrdinalIgnoreCase))
+            {
+                response.Result = "fail"; response.ErrorMessage = "Only a super admin can edit users."; return response;
+            }
+
+            var user = await context.TblUsers.FirstOrDefaultAsync(item => item.Username == request.Username || item.Email == request.Username);
+            if (user == null) { response.Result = "fail"; response.ErrorMessage = "User not found."; return response; }
+            if (!string.IsNullOrWhiteSpace(request.NewUsername) && !string.Equals(request.NewUsername, user.Username, StringComparison.OrdinalIgnoreCase))
+            {
+                if (await context.TblUsers.AnyAsync(item => item.Username == request.NewUsername))
+                { response.Result = "fail"; response.ErrorMessage = "Username is already in use."; return response; }
+                user.Username = request.NewUsername.Trim();
+            }
+
+            var allowedRoles = await GetAssignableRoles(requestedByUsername);
+            if (!allowedRoles.Any(role => role.Code == request.Role))
+            { response.Result = "fail"; response.ErrorMessage = "Selected role is not assignable."; return response; }
+
+            user.Name = request.Name.Trim();
+            user.Phone = request.Phone?.Trim();
+            user.CompanyId = string.IsNullOrWhiteSpace(request.CompanyId) ? null : request.CompanyId.Trim();
+            user.Role = request.Role.Trim();
+            user.Isactive = request.IsActive;
+            user.UpdatedAt = DateTime.UtcNow;
+            await context.SaveChangesAsync();
+            response.Result = "pass"; response.ErrorMessage = "User updated successfully."; return response;
+        }
+
+        private static string GenerateTemporaryPassword()
+        {
+            const string upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+            const string lower = "abcdefghijkmnopqrstuvwxyz";
+            const string digits = "23456789";
+            const string special = "@$!%*?&";
+            var chars = new[]
+            {
+                upper[RandomNumberGenerator.GetInt32(upper.Length)],
+                lower[RandomNumberGenerator.GetInt32(lower.Length)],
+                digits[RandomNumberGenerator.GetInt32(digits.Length)],
+                special[RandomNumberGenerator.GetInt32(special.Length)]
+            }.Concat(Enumerable.Range(0, 8).Select(_ => (upper + lower + digits + special)[RandomNumberGenerator.GetInt32(upper.Length + lower.Length + digits.Length + special.Length)])).ToArray();
+            return new string(chars.OrderBy(_ => RandomNumberGenerator.GetInt32(int.MaxValue)).ToArray());
+        }
+
         private async Task UpdatePWDManager(string username, string password)
         {
             var _otp = new TblPwdManger
@@ -1230,7 +1363,7 @@ namespace store_app_apis.Container
                 }
 
                 // Check if user already has a password (not EMAIL_AUTH_ONLY)
-                if (!string.IsNullOrWhiteSpace(user.Password) && user.Password != "EMAIL_AUTH_ONLY")
+                if (!string.IsNullOrWhiteSpace(user.Password) && user.Password != "EMAIL_AUTH_ONLY" && !user.MustChangePassword)
                 {
                     logger?.LogWarning($"[CREATE-PWD] User already has password set");
                     response.Result = "fail";
@@ -1241,6 +1374,7 @@ namespace store_app_apis.Container
                 // Hash and set the password
                 string hashedPassword = BCrypt.Net.BCrypt.HashPassword(newPassword);
                 user.Password = hashedPassword;
+                user.MustChangePassword = false;
                 user.UpdatedAt = DateTime.UtcNow;
                 await this.context.SaveChangesAsync();
                 await UpdatePWDManager(username, newPassword);

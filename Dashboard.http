@@ -1,0 +1,27 @@
+@baseUrl = https://localhost:7238/api
+@companyId = COMP1
+@token = replace-with-a-valid-access-token
+
+### Dashboard KPI and chart aggregates for the current assessment year
+GET {{baseUrl}}/Dashboard/summary?companyId={{companyId}}&groupBy=month
+Authorization: Bearer {{token}}
+
+### Dashboard sales, purchase, and product-category trends
+GET {{baseUrl}}/Dashboard/analytics?companyId={{companyId}}&fromDate=2026-04-01&toDate=2027-03-31
+Authorization: Bearer {{token}}
+
+### Dashboard current inventory and approval counts
+GET {{baseUrl}}/Dashboard/stock?companyId={{companyId}}
+Authorization: Bearer {{token}}
+
+### Dashboard transactions for a selected date range
+GET {{baseUrl}}/Dashboard/transactions?companyId={{companyId}}&fromDate=2026-04-01&toDate=2027-03-31
+Authorization: Bearer {{token}}
+
+### Dashboard notifications
+GET {{baseUrl}}/Dashboard/alerts?companyId={{companyId}}
+Authorization: Bearer {{token}}
+
+### Dashboard quick search (minimum two characters)
+GET {{baseUrl}}/Dashboard/search?companyId={{companyId}}&query=INV
+Authorization: Bearer {{token}}

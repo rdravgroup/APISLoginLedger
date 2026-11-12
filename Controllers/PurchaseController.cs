@@ -210,9 +210,12 @@ namespace store_app_apis.Controllers
             }
         }
 
+        [HttpPost("invoices/{piNumber}/cancel")]
         [HttpPatch("invoices/{piNumber}/cancel")]
         public async Task<IActionResult> CancelPurchaseInvoice(string piNumber, [FromQuery] string companyId)
         {
+            if (string.IsNullOrWhiteSpace(companyId))
+                return BadRequest(new APIResponse { Result = "fail", ErrorMessage = "companyId required" });
             try   { return Ok(await _svc.CancelPurchaseInvoice(piNumber, companyId, UserId)); }
             catch (Exception ex)
             {
@@ -246,6 +249,83 @@ namespace store_app_apis.Controllers
             }
         }
 
+        [HttpPost("payments/{paymentId:long}/allocations")]
+        public async Task<IActionResult> AllocateAdvancePayment(
+            long paymentId,
+            [FromQuery] string companyId,
+            [FromBody] PurchasePaymentAllocationRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(companyId))
+                return BadRequest(new APIResponse { Result = "fail", ErrorMessage = "companyId required" });
+            try
+            {
+                return Ok(await _svc.AllocateAdvancePayment(paymentId, companyId, request, UserId, UserIp));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError($"[PURCHASE-CTRL] AllocateAdvancePayment: {ex.Message}");
+                return StatusCode(500, new APIResponse { Result = "fail", ErrorMessage = ex.Message });
+            }
+        }
+
+        [HttpDelete("payments/{paymentId:long}")]
+        public async Task<IActionResult> DeletePurchasePayment(long paymentId, [FromQuery] string companyId)
+        {
+            if (string.IsNullOrWhiteSpace(companyId))
+                return BadRequest(new APIResponse { Result = "fail", ErrorMessage = "companyId required" });
+            try   { return Ok(await _svc.DeletePurchasePayment(paymentId, companyId)); }
+            catch (Exception ex)
+            {
+                _logger.LogError($"[PURCHASE-CTRL] DeletePurchasePayment: {ex.Message}");
+                return StatusCode(500, new APIResponse { Result = "fail", ErrorMessage = ex.Message });
+            }
+        }
+
+        // ── Vendor Refund ─────────────────────────────────────────────────────
+        [HttpGet("cash-bank-ledger")]
+        public async Task<IActionResult> GetPurchaseCashBankLedger(
+            [FromQuery] string companyId,
+            [FromQuery] string? paymentMode = null,
+            [FromQuery] string? bankName = null)
+        {
+            if (string.IsNullOrWhiteSpace(companyId))
+                return BadRequest(new APIResponse { Result = "fail", ErrorMessage = "companyId required" });
+            try { return Ok(await _svc.GetPurchaseCashBankLedger(companyId, paymentMode, bankName)); }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[PURCHASE-CTRL] GetPurchaseCashBankLedger failed for company {CompanyId}", companyId);
+                return StatusCode(500, new APIResponse { Result = "fail", ErrorMessage = ex.Message });
+            }
+        }
+
+        [HttpGet("refunds")]
+        public async Task<IActionResult> GetPurchaseRefunds(
+            [FromQuery] string companyId,
+            [FromQuery] string? vendorId = null)
+        {
+            if (string.IsNullOrWhiteSpace(companyId))
+                return BadRequest(new APIResponse { Result = "fail", ErrorMessage = "companyId required" });
+            try { return Ok(await _svc.GetPurchaseRefunds(companyId, vendorId)); }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[PURCHASE-CTRL] GetPurchaseRefunds failed for company {CompanyId}", companyId);
+                return StatusCode(500, new APIResponse { Result = "fail", ErrorMessage = ex.Message });
+            }
+        }
+
+        [HttpPost("refunds")]
+        public async Task<IActionResult> CreatePurchaseRefund([FromBody] PurchaseRefundDto dto)
+        {
+            if (!ModelState.IsValid)
+                return BadRequest(new APIResponse { Result = "fail", ErrorMessage = "Invalid refund request" });
+            try { return Ok(await _svc.CreatePurchaseRefund(dto, UserId, UserIp)); }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[PURCHASE-CTRL] CreatePurchaseRefund failed for company {CompanyId}", dto.CompanyId);
+                return StatusCode(500, new APIResponse { Result = "fail", ErrorMessage = ex.Message });
+            }
+        }
+
         // ── Purchase Return ───────────────────────────────────────────────────
         [HttpGet("returns")]
         public async Task<IActionResult> GetPurchaseReturns(
@@ -269,6 +349,84 @@ namespace store_app_apis.Controllers
                 _logger.LogError($"[PURCHASE-CTRL] CreatePurchaseReturn: {ex.Message}");
                 return StatusCode(500, new APIResponse { Result = "fail", ErrorMessage = ex.Message });
             }
+        }
+
+        [HttpPost("returns/{returnNo}/approve")]
+        public async Task<IActionResult> ApprovePurchaseReturn(string returnNo, [FromQuery] string companyId)
+        {
+            if (string.IsNullOrWhiteSpace(companyId))
+                return BadRequest(new APIResponse { Result = "fail", ErrorMessage = "companyId required" });
+            try
+            {
+                return Ok(await _svc.ApprovePurchaseReturn(returnNo, companyId, UserId, UserIp));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[PURCHASE-CTRL] ApprovePurchaseReturn failed for {ReturnNo}", returnNo);
+                return StatusCode(500, new APIResponse { Result = "fail", ErrorMessage = ex.Message });
+            }
+        }
+
+        [HttpDelete("returns/{returnNo}")]
+        public async Task<IActionResult> DeletePendingPurchaseReturn(string returnNo, [FromQuery] string companyId)
+        {
+            if (string.IsNullOrWhiteSpace(companyId))
+                return BadRequest(new APIResponse { Result = "fail", ErrorMessage = "companyId required" });
+            try
+            {
+                return Ok(await _svc.DeletePendingPurchaseReturn(returnNo, companyId, UserId, UserIp));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[PURCHASE-CTRL] DeletePendingPurchaseReturn failed for {ReturnNo}", returnNo);
+                return StatusCode(500, new APIResponse { Result = "fail", ErrorMessage = ex.Message });
+            }
+        }
+
+        [HttpPost("returns/{returnNo}/cancel")]
+        public async Task<IActionResult> CancelApprovedPurchaseReturn(string returnNo, [FromQuery] string companyId)
+        {
+            if (string.IsNullOrWhiteSpace(companyId))
+                return BadRequest(new APIResponse { Result = "fail", ErrorMessage = "companyId required" });
+            try
+            {
+                return Ok(await _svc.CancelApprovedPurchaseReturn(returnNo, companyId, UserId, UserIp));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[PURCHASE-CTRL] CancelApprovedPurchaseReturn failed for {ReturnNo}", returnNo);
+                return StatusCode(500, new APIResponse { Result = "fail", ErrorMessage = ex.Message });
+            }
+        }
+
+        // ── Reports ──────────────────────────────────────────────────────────
+        [HttpGet("reports/purchase-register")]
+        public async Task<IActionResult> GetPurchaseRegister(
+            [FromQuery] string companyId,
+            [FromQuery] DateTime from,
+            [FromQuery] DateTime to)
+        {
+            if (string.IsNullOrWhiteSpace(companyId))
+                return BadRequest(new APIResponse { Result = "fail", ErrorMessage = "companyId required" });
+            if (from.Date > to.Date)
+                return BadRequest(new APIResponse { Result = "fail", ErrorMessage = "from date must not be after to date" });
+            return Ok(await _svc.GetPurchaseRegister(companyId, from, to));
+        }
+
+        [HttpGet("reports/vendor-outstanding")]
+        public async Task<IActionResult> GetVendorOutstanding([FromQuery] string companyId)
+        {
+            if (string.IsNullOrWhiteSpace(companyId))
+                return BadRequest(new APIResponse { Result = "fail", ErrorMessage = "companyId required" });
+            return Ok(await _svc.GetVendorOutstanding(companyId));
+        }
+
+        [HttpGet("reports/stock-summary")]
+        public async Task<IActionResult> GetPurchaseStockSummary([FromQuery] string companyId)
+        {
+            if (string.IsNullOrWhiteSpace(companyId))
+                return BadRequest(new APIResponse { Result = "fail", ErrorMessage = "companyId required" });
+            return Ok(await _svc.GetPurchaseStockSummary(companyId));
         }
     }
 }

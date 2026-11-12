@@ -35,7 +35,7 @@ public interface IGatewayProvider
 }
 
 // ────────────────────────────────────────────────────────────────
-// RAZORPAY PROVIDER  (test key: rzp_test_SgaBveFgC2wJP2)
+// RAZORPAY PROVIDER
 // ────────────────────────────────────────────────────────────────
 public class RazorpayProvider : IGatewayProvider
 {
@@ -48,8 +48,8 @@ public class RazorpayProvider : IGatewayProvider
 
     public RazorpayProvider(IConfiguration cfg, ILogger<RazorpayProvider> log, IHttpClientFactory hcf)
     {
-        _keyId     = cfg["PaymentSettings:Razorpay:KeyId"]     ?? "rzp_test_SgaBveFgC2wJP2";
-        _keySecret = cfg["PaymentSettings:Razorpay:KeySecret"] ?? "mYdXHymp7aHaOBhkKESr41KJ";
+        _keyId     = cfg["PaymentSettings:Razorpay:KeyId"]     ?? "<set-via-env-or-user-secrets>";
+        _keySecret = cfg["PaymentSettings:Razorpay:KeySecret"] ?? "<set-via-env-or-user-secrets>";
         _log = log;
         _hcf = hcf;
     }

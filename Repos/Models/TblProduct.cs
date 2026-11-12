@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using store_app_apis.Models;
 using System;
 using System.Collections.Generic;
@@ -43,8 +43,15 @@ public partial class TblProduct
 
     [Column("rate_with_tax")]
     public decimal? RateWithTax { get; set; }
+    [Column("discount_type")]
+    [StringLength(20)]
+    public string? DiscountType { get; set; }
 
-    [Column("purchase_rate")]
+    [Column("discount_value")]
+    [Precision(18, 2)]
+    public decimal? DiscountValue { get; set; }
+[Column("purchase_rate")]
+[Precision(18, 3)]
     public decimal? PurchaseRate { get; set; }
 
     [Column("purchase_rate_date")]
@@ -76,18 +83,23 @@ public partial class TblProduct
     // --- PASTE INSIDE TblProduct class ---
 
     [System.ComponentModel.DataAnnotations.Schema.Column("stock_qty")]
+    [Precision(18, 3)]
     public decimal? StockQty { get; set; }
 
     [System.ComponentModel.DataAnnotations.Schema.Column("min_stock_qty")]
+    [Precision(18, 3)]
     public decimal? MinStockQty { get; set; }
 
     [System.ComponentModel.DataAnnotations.Schema.Column("max_stock_qty")]
+    [Precision(18, 3)]
     public decimal? MaxStockQty { get; set; }
 
     [System.ComponentModel.DataAnnotations.Schema.Column("reorder_level")]
+    [Precision(18, 3)]
     public decimal? ReorderLevel { get; set; }
 
     [System.ComponentModel.DataAnnotations.Schema.Column("last_purchase_rate")]
+    [Precision(18, 4)]
     public decimal? LastPurchaseRate { get; set; }
 
     [System.ComponentModel.DataAnnotations.Schema.Column("last_purchase_date")]
@@ -95,4 +107,6 @@ public partial class TblProduct
 
 
 }
+
+
 

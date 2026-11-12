@@ -82,6 +82,53 @@ namespace store_app_apis.Controllers
             return tokenCompanyId;
         }
 
+        private static string CreatePdfFileName(string prefix, string companyId, string invoiceNumber)
+        {
+            static string Sanitize(string value)
+            {
+                foreach (var invalidCharacter in System.IO.Path.GetInvalidFileNameChars())
+                    value = value.Replace(invalidCharacter, '_');
+                return value;
+            }
+
+            var randomNumber = Random.Shared.Next(100000, 1000000);
+            var prefixPart = string.IsNullOrWhiteSpace(prefix) ? string.Empty : $"{Sanitize(prefix)}_";
+            return $"{prefixPart}{Sanitize(companyId)}_{Sanitize(invoiceNumber)}_{randomNumber}.pdf";
+        }
+
+        [HttpGet("GenerateDisplayInvoiceNumber")]
+        public async Task<IActionResult> GenerateDisplayInvoiceNumber(string companyId, DateTime? invoiceDate = null)
+        {
+            var (isSuper, isSuperDuper, tokenCompanyId) = GetRoleInfo();
+            if (isSuperDuper)
+                return Ok(new { Result = "fail", Message = "Read-only role." });
+
+            var effectiveCompanyId = isSuper ? companyId : tokenCompanyId;
+            if (string.IsNullOrWhiteSpace(effectiveCompanyId))
+                return BadRequest(new { Result = "fail", Message = "Company is required." });
+
+            var company = await context.TblCompaniesImproved.AsNoTracking()
+                .Where(item => item.CompanyId == effectiveCompanyId)
+                .Select(item => item.CompanyId)
+                .FirstOrDefaultAsync();
+            var prefix = (company ?? effectiveCompanyId).Trim().ToUpperInvariant();
+            prefix = new string(prefix.Where(char.IsLetterOrDigit).ToArray());
+            prefix = prefix.Length > 7 ? prefix[..7] : prefix;
+            if (string.IsNullOrWhiteSpace(prefix)) prefix = "COMP";
+
+            var datePart = (invoiceDate ?? DateTime.UtcNow).ToString("yyMMdd", System.Globalization.CultureInfo.InvariantCulture);
+            var random = new Random();
+            string candidate;
+            do
+            {
+                candidate = $"{prefix}{datePart}{random.Next(1_000_000, 10_000_000):D7}";
+            }
+            while (await context.TblInvoicesHeaders.AsNoTracking()
+                .AnyAsync(item => item.CompanyId == effectiveCompanyId && item.DisplayInvNumber == candidate && !item.IsInactive));
+
+            return Ok(new { Result = "pass", displayInvNumber = candidate });
+        }
+
         // ─────────────────────────────────────────────────────────────────────
 
         [HttpGet("InvoiceHeaderController")]
@@ -91,7 +138,7 @@ namespace store_app_apis.Controllers
             LogHelper.LogApiRequest(_logger, "InvoiceHeaderController", "GET", new { invoiceno });
             try
             {
-                var (isSuper, isSuperDuper, tokenCompanyId) = GetRoleInfo();
+                var (isSuper, _, tokenCompanyId) = GetRoleInfo();
                 var effectiveCompanyId = EffectiveCompanyIdForRead(companyId, isSuper, tokenCompanyId);
                 var isSuperForAll = isSuper && string.IsNullOrWhiteSpace(companyId);
 
@@ -109,18 +156,23 @@ namespace store_app_apis.Controllers
         }
 
         [HttpGet("InvoiceCompanyCustomerController")]
-        public async Task<ActionResult<List<InvoiceFlatDto>>> InvoiceCompanyCustomerController(string companyId = null)
+        public async Task<ActionResult<List<InvoiceFlatDto>>> InvoiceCompanyCustomerController(
+            string companyId = null, DateTime? fromDate = null, DateTime? toDate = null)
         {
             var stopwatch = Stopwatch.StartNew();
             LogHelper.LogApiRequest(_logger, "InvoiceCompanyCustomerController", "GET", null);
             try
             {
+                if (fromDate.HasValue && toDate.HasValue && fromDate.Value.Date > toDate.Value.Date)
+                    return BadRequest(new { message = "From date cannot be later than To date." });
+
                 var (isSuper, isSuperDuper, tokenCompanyId) = GetRoleInfo();
                 var effectiveCompanyId = EffectiveCompanyIdForRead(companyId, isSuper, tokenCompanyId);
                 // isSuperForAll = true means "return ALL companies" — true when no filter applied
                 var isSuperForAll = isSuper && string.IsNullOrWhiteSpace(companyId);
 
-                var result = await _container.GetAllInvoicesWithCompanyCustomer(effectiveCompanyId, isSuperForAll);
+                var result = await _container.GetAllInvoicesWithCompanyCustomer(
+                    effectiveCompanyId, isSuperForAll, fromDate, toDate);
                 stopwatch.Stop();
                 LogHelper.LogApiResponse(_logger, "InvoiceCompanyCustomerController", "GET", 200, new { count = result?.Count ?? 0 }, stopwatch.ElapsedMilliseconds);
                 return Ok(result);
@@ -418,9 +470,18 @@ namespace store_app_apis.Controllers
                     LogHelper.LogWarn(_logger, "Invoice not found for PDF generation", "PDF_GENERATION", new { InvoiceNo, durationMs = stopwatch.ElapsedMilliseconds });
                     return NotFound();
                 }
+                var invoice = await context.TblInvoicesHeaders
+                    .AsNoTracking()
+                    .Include(i => i.Company)
+                    .FirstOrDefaultAsync(i => i.InvoiceNumber == InvoiceNo);
+                var companyId = invoice?.CompanyId ?? tokenCompanyId ?? "unknown-company";
+                var fileName = invoice == null
+                    ? CreatePdfFileName(string.Empty, companyId, InvoiceNo)
+                    : await InvoicePdfFileNameHelper.CreateAsync(context, invoice);
+
                 stopwatch.Stop();
-                LogHelper.LogApiResponse(_logger, $"{InvoiceNo}/pdf", "GET", 200, new { pdfSize = pdfBytes.Length, fileName = $"Invoice_{InvoiceNo}.pdf" }, stopwatch.ElapsedMilliseconds);
-                return File(pdfBytes, "application/pdf", $"Invoice_{InvoiceNo}.pdf");
+                LogHelper.LogApiResponse(_logger, $"{InvoiceNo}/pdf", "GET", 200, new { pdfSize = pdfBytes.Length, fileName }, stopwatch.ElapsedMilliseconds);
+                return File(pdfBytes, "application/pdf", fileName);
             }
             catch (Exception ex)
             {
@@ -450,9 +511,18 @@ namespace store_app_apis.Controllers
                     LogHelper.LogWarn(_logger, "Invoice not found for Statement Account PDF generation", "STATEMENT_ACCOUNT_PDF_GENERATION", new { InvoiceNo, durationMs = stopwatch.ElapsedMilliseconds });
                     return NotFound();
                 }
+                var invoice = await context.TblInvoicesHeaders
+                    .AsNoTracking()
+                    .Include(i => i.Company)
+                    .FirstOrDefaultAsync(i => i.InvoiceNumber == InvoiceNo);
+                var companyId = invoice?.CompanyId ?? tokenCompanyId ?? "unknown-company";
+                var fileName = invoice == null
+                    ? CreatePdfFileName("stsmnt", companyId, InvoiceNo)
+                    : await InvoicePdfFileNameHelper.CreateAsync(context, invoice, "stsmnt");
+
                 stopwatch.Stop();
-                LogHelper.LogApiResponse(_logger, $"{InvoiceNo}/statement-account-pdf", "GET", 200, new { pdfSize = pdfBytes.Length, fileName = $"StatementAccount_{InvoiceNo}.pdf" }, stopwatch.ElapsedMilliseconds);
-                return File(pdfBytes, "application/pdf", $"StatementAccount_{InvoiceNo}.pdf");
+                LogHelper.LogApiResponse(_logger, $"{InvoiceNo}/statement-account-pdf", "GET", 200, new { pdfSize = pdfBytes.Length, fileName }, stopwatch.ElapsedMilliseconds);
+                return File(pdfBytes, "application/pdf", fileName);
             }
             catch (Exception ex)
             {
@@ -609,6 +679,27 @@ namespace store_app_apis.Controllers
             }
         }
 
+        [Authorize]
+        [HttpGet("Return/Items/{invoiceNumber}")]
+        public async Task<IActionResult> GetReturnableItems(string invoiceNumber, [FromQuery] string? companyId = null)
+        {
+            try
+            {
+                var (isSuper, _, tokenCompanyId) = GetRoleInfo();
+                var effectiveCompanyId = isSuper ? companyId ?? tokenCompanyId : tokenCompanyId;
+                var items = await _salesService.GetReturnableItemsAsync(invoiceNumber, effectiveCompanyId);
+                if (items.Count == 0)
+                    return NotFound(new { result = "fail", errorMessage = "Invoice not found, locked, or has no returnable items." });
+
+                return Ok(new { result = "pass", data = items });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[Return/Items] Failed to load returnable invoice items {InvoiceNumber}", invoiceNumber);
+                return StatusCode(500, new { result = "fail", errorMessage = "Failed to load returnable invoice items." });
+            }
+        }
+
         // ── GET /api/Invoice/Report ───────────────────────────────────────────
         /// <summary>
         /// Returns sales report data. reportType: "summary" | "detail" | "returns".
@@ -625,6 +716,9 @@ namespace store_app_apis.Controllers
         {
             try
             {
+                if (fromDate.HasValue && toDate.HasValue && fromDate.Value.Date > toDate.Value.Date)
+                    return BadRequest(new { result = "fail", errorMessage = "From date cannot be later than To date." });
+
                 var (isSuper, isSuperDuper, tokenCompanyId) = GetRoleInfo();
 
                 var query = new SalesReportQuery
@@ -663,6 +757,9 @@ namespace store_app_apis.Controllers
         {
             try
             {
+                if (fromDate.HasValue && toDate.HasValue && fromDate.Value.Date > toDate.Value.Date)
+                    return BadRequest(new { result = "fail", errorMessage = "From date cannot be later than To date." });
+
                 var (isSuper, isSuperDuper, tokenCompanyId) = GetRoleInfo();
 
                 var query = new SalesReportQuery

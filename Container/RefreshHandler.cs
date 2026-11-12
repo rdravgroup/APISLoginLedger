@@ -1,8 +1,7 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using store_app_apis.Modal;
-using store_app_apis.Repos;
 using store_app_apis.Repos.Models;
 using store_app_apis.Service;
 using System.IdentityModel.Tokens.Jwt;
@@ -25,94 +24,140 @@ namespace store_app_apis.Container
             this.logger = logger;
         }
 
-        public async Task<string> GenerateToken(string userid)
+        public async Task<string> GenerateToken(string userid, string? deviceId = null, string? deviceInfo = null, string? ipAddress = null, int expiryDays = 30)
         {
-            var randomnumber = new byte[32];
-            using (var randomnumbergenerator = RandomNumberGenerator.Create())
-            {
-                randomnumbergenerator.GetBytes(randomnumber);
-                string refreshtoken = Convert.ToBase64String(randomnumber);
-                var Existtoken = this.context.TblRefreshtokens.FirstOrDefaultAsync(item => item.Userid == userid).Result;
-                if (Existtoken != null)
-                {
-                    Existtoken.Refreshtoken = refreshtoken;
-                    await this.context.SaveChangesAsync();
-                }
-                else
-                {
-                  await this.context.TblRefreshtokens.AddAsync(new TblRefreshtoken
-                  {
-                      Userid = userid,
-                      Tokenid = new Random().Next().ToString(),
-                      Refreshtoken = refreshtoken
-                  });
-                }
-                await this.context.SaveChangesAsync();
-                return refreshtoken;
+            var randomnumber = RandomNumberGenerator.GetBytes(64);
+            var refreshToken = Convert.ToBase64String(randomnumber);
+            var tokenHash = HashToken(refreshToken);
+            var effectiveDeviceId = string.IsNullOrWhiteSpace(deviceId) ? "legacy" : deviceId;
 
+            var activeTokens = await this.context.TblRefreshtokens
+                .Where(item => item.Userid == userid
+                    && item.DeviceId == effectiveDeviceId
+                    && item.Tokenid != null
+                    && !item.Tokenid.StartsWith("SESSION:")
+                    && item.IsRevoked != true)
+                .ToListAsync();
+
+            foreach (var activeToken in activeTokens)
+            {
+                activeToken.IsRevoked = true;
+                activeToken.RevokedAt = DateTime.UtcNow;
             }
+
+            await this.context.TblRefreshtokens.AddAsync(new TblRefreshtoken
+            {
+                Userid = userid,
+                Tokenid = Guid.NewGuid().ToString("N"),
+                Refreshtoken = refreshToken,
+                TokenHash = tokenHash,
+                DeviceId = effectiveDeviceId,
+                DeviceInfo = deviceInfo,
+                CreatedAt = DateTime.UtcNow,
+                ExpiresAt = DateTime.UtcNow.AddDays(expiryDays),
+                IsRevoked = false,
+                CreatedIp = ipAddress
+            });
+
+            await this.context.SaveChangesAsync();
+            return refreshToken;
         }
 
-        /// <summary>
-        /// Unified JWT Token generation method
-        /// Used for: Password login, OTP login, Google OAuth login
-        /// </summary>
-        public async Task<TokenResponse> GenerateJwtToken(TblUser user)
+        public async Task<TokenResponse> GenerateJwtToken(TblUser user, string? sessionId = null)
         {
             logger?.LogInformation($"[JWT-GENERATION] Generating JWT token for user: {user.Email}");
-            
-            try
+
+            if (user == null)
             {
-                // Validate user
-                if (user == null)
-                {
-                    throw new ArgumentNullException(nameof(user), "User cannot be null");
-                }
-
-                if (string.IsNullOrWhiteSpace(user.Email))
-                {
-                    throw new InvalidOperationException("User email is required for token generation");
-                }
-
-                // Generate JWT Token
-                var tokenhandler = new JwtSecurityTokenHandler();
-                var tokenkey = Encoding.ASCII.GetBytes(this.jwtSettings.securitykey);
-                var tokendesc = new SecurityTokenDescriptor
-                {
-                    Subject = new ClaimsIdentity(new Claim[]
-                    {
-                        new Claim(ClaimTypes.Name, user.Email),   // Use email as identity
-                        new Claim(ClaimTypes.Role, user.Role ?? "User"),
-                        new Claim("CompanyId", user.CompanyId ?? ""),  // Add CompanyId for company-level filtering
-                        new Claim("UserId", user.Username ?? "")       // Add UserId for reference
-                    }),
-                    Expires = DateTime.UtcNow.AddMinutes(15),  // Short-lived JWT token
-                    SigningCredentials = new SigningCredentials(
-                        new SymmetricSecurityKey(tokenkey),
-                        SecurityAlgorithms.HmacSha256
-                    )
-                };
-
-                var token = tokenhandler.CreateToken(tokendesc);
-                var finaltoken = tokenhandler.WriteToken(token);
-
-                // Generate refresh token
-                var refreshToken = await this.GenerateToken(user.Email);
-
-                logger?.LogInformation($"[JWT-GENERATION] Token generated successfully for user: {user.Email}");
-
-                return new TokenResponse()
-                {
-                    Token = finaltoken,
-                    RefreshToken = refreshToken,
-                    UserRole = user.Role
-                };
+                throw new ArgumentNullException(nameof(user), "User cannot be null");
             }
-            catch (Exception ex)
+
+            if (string.IsNullOrWhiteSpace(user.Email))
             {
-                logger?.LogError($"[JWT-GENERATION] Error generating token: {ex.Message}");
-                throw;
+                throw new InvalidOperationException("User email is required for token generation");
             }
+
+            sessionId ??= await StartSingleDeviceSession(user);
+
+            var tokenhandler = new JwtSecurityTokenHandler();
+            var tokenkey = Encoding.ASCII.GetBytes(this.jwtSettings.securitykey);
+            var tokendesc = new SecurityTokenDescriptor
+            {
+                Subject = new ClaimsIdentity(new Claim[]
+                {
+                    new Claim(ClaimTypes.Name, user.Email),
+                    new Claim(ClaimTypes.Role, user.Role ?? "User"),
+                    new Claim("CompanyId", user.CompanyId ?? ""),
+                    new Claim("UserId", user.Username ?? ""),
+                    new Claim("SessionId", sessionId)
+                }),
+                Expires = DateTime.UtcNow.AddMinutes(15),
+                SigningCredentials = new SigningCredentials(
+                    new SymmetricSecurityKey(tokenkey),
+                    SecurityAlgorithms.HmacSha256
+                )
+            };
+
+            var token = tokenhandler.CreateToken(tokendesc);
+            var finaltoken = tokenhandler.WriteToken(token);
+            var refreshToken = await GenerateToken(user.Email);
+
+            return new TokenResponse()
+            {
+                Token = finaltoken,
+                RefreshToken = refreshToken,
+                UserRole = user.Role ?? string.Empty,
+                Username = user.Username ?? user.Email,
+                Email = user.Email,
+                CompanyId = user.CompanyId,
+                RequiresPasswordChange = user.MustChangePassword
+            };
+        }
+
+        public async Task<string> StartSingleDeviceSession(TblUser user)
+        {
+            var sessionId = Guid.NewGuid().ToString("N");
+            var activeSessions = await context.TblRefreshtokens
+                .Where(item => item.Userid == user.Email && item.IsRevoked != true)
+                .ToListAsync();
+
+            foreach (var session in activeSessions)
+            {
+                session.IsRevoked = true;
+                session.RevokedAt = DateTime.UtcNow;
+            }
+
+            await context.TblRefreshtokens.AddAsync(new TblRefreshtoken
+            {
+                Userid = user.Email,
+                Tokenid = $"SESSION:{sessionId}",
+                DeviceId = "single-device-session",
+                DeviceInfo = "JWT session marker",
+                CreatedAt = DateTime.UtcNow,
+                ExpiresAt = DateTime.UtcNow.AddDays(30),
+                IsRevoked = false
+            });
+            await context.SaveChangesAsync();
+            return sessionId;
+        }
+
+        public Task<string?> GetActiveSessionId(string username)
+        {
+            return context.TblRefreshtokens
+                .Where(item => item.Userid == username
+                    && item.Tokenid != null
+                    && item.Tokenid.StartsWith("SESSION:")
+                    && item.IsRevoked != true
+                    && item.ExpiresAt > DateTime.UtcNow)
+                .OrderByDescending(item => item.CreatedAt)
+                .Select(item => item.Tokenid!.Substring("SESSION:".Length))
+                .FirstOrDefaultAsync();
+        }
+
+        public static string HashToken(string token)
+        {
+            using var sha = SHA256.Create();
+            return Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(token)));
         }
     }
 }

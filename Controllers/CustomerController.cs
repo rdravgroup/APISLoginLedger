@@ -70,6 +70,20 @@ namespace store_app_apis.Controllers
             return Ok(data);
         }
 
+        [HttpPost("EnsureCashCustomer")]
+        public async Task<IActionResult> EnsureCashCustomer(string companyId = null)
+        {
+            var (isSuper, isSuperDuper, tokenCompanyId) = GetRoleInfo();
+            if (isSuperDuper)
+                return Ok(new { Result = "fail", Message = "super_duper_admin role is read-only." });
+
+            var effectiveCompanyId = isSuper ? companyId : tokenCompanyId;
+            if (string.IsNullOrWhiteSpace(effectiveCompanyId))
+                return Ok(new { Result = "fail", Message = "A company is required." });
+
+            return Ok(await service.EnsureCashCustomer(effectiveCompanyId));
+        }
+
         [DisableRateLimiting]
         [HttpGet("GetByUniqueKeyID")]
         public async Task<IActionResult> GetByUniqueKeyID(string code, string companyId = null)

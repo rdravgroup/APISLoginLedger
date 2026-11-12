@@ -144,6 +144,29 @@ namespace store_app_apis.Service
                     return response;
                 }
 
+                // Invoice-level receipts stay on the selected invoice. Customer-level
+                // receipts continue to use oldest-due-first auto-allocation.
+                if (!string.IsNullOrWhiteSpace(req.InvoiceNumber))
+                {
+                    var invoiceNumber = req.InvoiceNumber.Trim();
+                    var invoiceLedger = await _context.TblCustomerLedgers.FirstOrDefaultAsync(l =>
+                        l.CompanyId == companyId && l.CustomerId == customerId &&
+                        l.ReferenceType == "INVOICE" && l.ReferenceNumber == invoiceNumber &&
+                        l.IsActive == true);
+                    if (invoiceLedger == null || invoiceLedger.OutstandingAmount <= 0)
+                    {
+                        response.Result = "fail";
+                        response.ErrorMessage = "The selected invoice has no outstanding balance.";
+                        return response;
+                    }
+                    if (req.Amount > invoiceLedger.OutstandingAmount)
+                    {
+                        response.Result = "fail";
+                        response.ErrorMessage = $"Payment exceeds invoice {invoiceNumber} outstanding balance of {invoiceLedger.OutstandingAmount:N2}.";
+                        return response;
+                    }
+                }
+
                 // Generate payment number
                 var paymentNumber = await GeneratePaymentNumber(companyId);
 
@@ -204,15 +227,10 @@ namespace store_app_apis.Service
 
                 _logger?.LogInformation($"[PAYMENT] Payment ledger entry created: {paymentNumber}");
 
-                // AUTO-ALLOCATE PAYMENT TO OUTSTANDING INVOICES
-                _logger?.LogInformation($"[PAYMENT] Auto-allocating payment {paymentNumber} to outstanding invoices...");
+                _logger?.LogInformation($"[PAYMENT] Allocating payment {paymentNumber} to {(string.IsNullOrWhiteSpace(req.InvoiceNumber) ? "oldest outstanding invoices" : $"invoice {req.InvoiceNumber}")}...");
                 var allocationResult = await AutoAllocatePaymentToInvoices(
-                    companyId, 
-                    customerId, 
-                    paymentNumber, 
-                    req.Amount,
-                    createdBy,
-                    ipAddress);
+                    companyId, customerId, paymentNumber, req.Amount, createdBy, ipAddress,
+                    req.InvoiceNumber?.Trim());
 
                 if (allocationResult.Result == "pass")
                 {
@@ -403,6 +421,17 @@ namespace store_app_apis.Service
                     .Sum(t => t.DebitAmount);
                 var totalPaid = transactions.Where(t => t.ReferenceType == "PAYMENT")
                     .Sum(t => t.CreditAmount);
+                var totalReturns = transactions.Where(t => t.ReferenceType == "RETURN")
+                    .Sum(t => t.CreditAmount);
+                var totalRefunds = transactions.Where(t => t.ReferenceType == "REFUND")
+                    .Sum(t => t.DebitAmount);
+                var openInvoices = transactions.Where(t => t.ReferenceType == "INVOICE" && t.OutstandingAmount > 0m).ToList();
+                var today = DateTime.UtcNow.Date;
+                var daysOutstanding = openInvoices
+                    .Where(t => t.OriginalDueDate.Date < today)
+                    .Select(t => (today - t.OriginalDueDate.Date).Days)
+                    .DefaultIfEmpty(0)
+                    .Max();
 
                 return new CustomerLedgerDetailDTO
                 {
@@ -411,6 +440,12 @@ namespace store_app_apis.Service
                     Email = customer.Email,
                     TotalInvoiced = totalInvoiced,
                     TotalPaid = totalPaid,
+                    TotalReturns = totalReturns,
+                    TotalRefunds = totalRefunds,
+                    InvoiceCount = transactions.Count(t => t.ReferenceType == "INVOICE"),
+                    OpenInvoiceCount = openInvoices.Count,
+                    PaymentCount = transactions.Count(t => t.ReferenceType == "PAYMENT"),
+                    DaysOutstanding = daysOutstanding,
                     Outstanding = outstanding?.OutstandingAmount ?? 0,
                     Transactions = ledgerDTOs,
                     OutstandingBalance = outstanding,
@@ -537,7 +572,8 @@ namespace store_app_apis.Service
                     LastTransactionDate = outstanding?.LastTransactionDate,
                     LastPaymentDate = outstanding?.LastPaymentDate,
                     HighestOutstanding = outstanding?.HighestOutstanding ?? 0,
-                    AverageDaysToPay = outstanding?.AverageDaysToPay ?? 0
+                    AverageDaysToPay = outstanding?.AverageDaysToPay ?? 0,
+                    OutstandingInvoices = await GetOutstandingInvoices(companyId, customerId)
                 };
             }
             catch (Exception ex)
@@ -642,6 +678,10 @@ namespace store_app_apis.Service
                     _logger?.LogInformation($"[REPORT] Filtering for no payment in last {filter.MinLastPaymentDays} days");
                 }
 
+                // Exact customer selected from the A/R autocomplete.
+                if (!string.IsNullOrWhiteSpace(filter.CustomerId))
+                    query = query.Where(o => o.CustomerId == filter.CustomerId);
+
                 // 6. Customer Name Filter (partial match, case-insensitive)
                 if (!string.IsNullOrWhiteSpace(filter.CustomerName))
                 {
@@ -656,6 +696,15 @@ namespace store_app_apis.Service
                     var companyFilter = filter.CustomerCompany.ToLower();
                     query = query.Where(o => o.CustomerCompanyName != null && o.CustomerCompanyName.ToLower().Contains(companyFilter));
                     _logger?.LogInformation($"[REPORT] Filtering by customer company: {filter.CustomerCompany}");
+                }
+
+                // Activity-date filter selects customers whose last account activity fell in the range.
+                if (filter.FromDate.HasValue)
+                    query = query.Where(o => o.LastTransactionDate >= filter.FromDate.Value.Date);
+                if (filter.ToDate.HasValue)
+                {
+                    var endExclusive = filter.ToDate.Value.Date.AddDays(1);
+                    query = query.Where(o => o.LastTransactionDate < endExclusive);
                 }
 
                 // ===== SORTING =====
@@ -678,6 +727,51 @@ namespace store_app_apis.Service
                     .Skip((pageNumber - 1) * pageSize)
                     .Take(pageSize)
                     .ToListAsync();
+
+                var customerIds = dtos.Select(row => row.CustomerId)
+                    .Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id!).Distinct().ToList();
+                if (customerIds.Count > 0)
+                {
+                    var breakdowns = await _context.TblCustomerLedgers.AsNoTracking()
+                        .Where(row => row.CompanyId == companyId && row.IsActive == true && customerIds.Contains(row.CustomerId!))
+                        .GroupBy(row => row.CustomerId!)
+                        .Select(group => new
+                        {
+                            CustomerId = group.Key,
+                            InvoiceCount = group.Count(row => row.ReferenceType == "INVOICE"),
+                            OpenInvoiceCount = group.Count(row => row.ReferenceType == "INVOICE" && row.OutstandingAmount > 0m),
+                            PaymentCount = group.Count(row => row.ReferenceType == "PAYMENT"),
+                            TotalReturns = group.Where(row => row.ReferenceType == "RETURN").Sum(row => (decimal?)row.CreditAmount) ?? 0m,
+                            TotalRefunds = group.Where(row => row.ReferenceType == "REFUND").Sum(row => (decimal?)row.DebitAmount) ?? 0m
+                        })
+                        .ToDictionaryAsync(row => row.CustomerId);
+
+                    var openInvoiceRows = await _context.TblCustomerLedgers.AsNoTracking()
+                        .Where(row => row.CompanyId == companyId && row.IsActive == true
+                            && row.ReferenceType == "INVOICE" && row.OutstandingAmount > 0m
+                            && customerIds.Contains(row.CustomerId!))
+                        .Select(row => new { row.CustomerId, row.OriginalDueDate })
+                        .ToListAsync();
+                    var today = DateTime.UtcNow.Date;
+
+                    foreach (var dto in dtos)
+                    {
+                        if (dto.CustomerId != null && breakdowns.TryGetValue(dto.CustomerId, out var breakdown))
+                        {
+                            dto.InvoiceCount = breakdown.InvoiceCount;
+                            dto.OpenInvoiceCount = breakdown.OpenInvoiceCount;
+                            dto.PaymentCount = breakdown.PaymentCount;
+                            dto.TotalReturns = breakdown.TotalReturns;
+                            dto.TotalRefunds = breakdown.TotalRefunds;
+                        }
+
+                        dto.DaysOutstanding = openInvoiceRows
+                            .Where(row => row.CustomerId == dto.CustomerId && row.OriginalDueDate.Date < today)
+                            .Select(row => (today - row.OriginalDueDate.Date).Days)
+                            .DefaultIfEmpty(0)
+                            .Max();
+                    }
+                }
 
                 int totalPages = (int)Math.Ceiling((double)totalRecords / pageSize);
 
@@ -1777,9 +1871,10 @@ namespace store_app_apis.Service
                         // Amount calculations - sum all invoices and payments
                         TotalInvoiced = g.Where(x => x.ReferenceType == "INVOICE").Sum(x => x.DebitAmount),
                         TotalPaid = g.Where(x => x.ReferenceType == "PAYMENT").Sum(x => x.CreditAmount),
-                        // Outstanding = invoices minus payments
+                        // Credit notes reduce receivables; cash refunds settle customer credit.
                         TotalOutstanding = g.Where(x => x.ReferenceType == "INVOICE").Sum(x => x.DebitAmount) 
-                                         - g.Where(x => x.ReferenceType == "PAYMENT").Sum(x => x.CreditAmount),
+                                         - g.Where(x => x.ReferenceType == "PAYMENT" || x.ReferenceType == "RETURN").Sum(x => x.CreditAmount)
+                                         + g.Where(x => x.ReferenceType == "REFUND").Sum(x => x.DebitAmount),
                         // Ageing buckets from current outstanding amounts
                         Current_0_30 = g.Where(x => x.AgeingBucket == "0-30" && x.OutstandingAmount > 0).Sum(x => x.OutstandingAmount),
                         Overdue_31_60 = g.Where(x => x.AgeingBucket == "31-60" && x.OutstandingAmount > 0).Sum(x => x.OutstandingAmount),
@@ -2122,6 +2217,117 @@ namespace store_app_apis.Service
         }
 
         /// <summary>
+        /// Reverse/cancel an invoice while keeping the original ledger row for audit history.
+        /// This follows the business rule 'where is_inactive = 0' for active calculations while
+        /// retaining inactive records as historical ledger entries.
+        /// </summary>
+        public async Task<APIResponse> ReverseInvoiceLedger(
+            string companyId, string invoiceNumber, string reversedBy, string ipAddress)
+        {
+            APIResponse response = new APIResponse();
+
+            using (var transaction = await _context.Database.BeginTransactionAsync())
+            {
+                try
+                {
+                    if (string.IsNullOrWhiteSpace(companyId) || string.IsNullOrWhiteSpace(invoiceNumber))
+                    {
+                        response.Result = "fail";
+                        response.ErrorMessage = "Company ID and invoice number are required";
+                        return response;
+                    }
+
+                    var invoiceLedger = await _context.TblCustomerLedgers
+                        .Where(l => l.CompanyId == companyId
+                            && l.ReferenceType == "INVOICE"
+                            && l.ReferenceNumber == invoiceNumber)
+                        .OrderByDescending(l => l.LedgerId)
+                        .FirstOrDefaultAsync();
+
+                    if (invoiceLedger == null)
+                    {
+                        response.Result = "fail";
+                        response.ErrorMessage = $"Invoice {invoiceNumber} not found in ledger";
+                        return response;
+                    }
+
+                    if (invoiceLedger.IsActive == false)
+                    {
+                        response.Result = "fail";
+                        response.ErrorMessage = $"Invoice {invoiceNumber} is already marked as cancelled/reversed";
+                        return response;
+                    }
+
+                    var originalAmount = invoiceLedger.DebitAmount;
+                    var invoiceCustomerId = invoiceLedger.CustomerId;
+
+                    // Preserve audit history: do not delete source record; hide it from active live calculations.
+                    invoiceLedger.IsActive = false;
+                    invoiceLedger.OutstandingAmount = 0;
+                    invoiceLedger.AgeingBucket = "Cancelled";
+                    invoiceLedger.Notes = string.IsNullOrWhiteSpace(invoiceLedger.Notes)
+                        ? "Cancelled / reversed — kept in history for audit trail."
+                        : invoiceLedger.Notes + " | Cancelled / reversed — kept in history for audit trail.";
+                    invoiceLedger.Description = string.IsNullOrWhiteSpace(invoiceLedger.Description)
+                        ? $"Invoice {invoiceNumber} cancelled / reversed"
+                        : invoiceLedger.Description + " | Cancelled / reversed";
+                    invoiceLedger.UpdateDate = DateTime.UtcNow;
+                    invoiceLedger.UpdateBy = reversedBy;
+                    invoiceLedger.UpdateIp = ipAddress;
+
+                    // Reverse any active allocation rows linked to this invoice so the live outstanding balance does not include the cancelled amount.
+                    var allocations = await _context.TblPaymentAllocations
+                        .Where(a => a.CompanyId == companyId && a.InvoiceNumber == invoiceNumber)
+                        .ToListAsync();
+
+                    foreach (var allocation in allocations)
+                    {
+                        var payment = await _context.TblCustomerPayments
+                            .FirstOrDefaultAsync(p => p.CompanyId == companyId && p.PaymentNumber == allocation.PaymentNumber && p.IsActive != false);
+
+                        if (payment != null)
+                        {
+                            payment.AllocatedAmount = Math.Max(0, payment.AllocatedAmount - allocation.AllocatedAmount);
+                            payment.UnallocatedAmount = Math.Max(0, payment.PaymentAmount - payment.AllocatedAmount);
+                            payment.Status = payment.UnallocatedAmount == 0 ? "FULLY_ALLOCATED" : payment.AllocatedAmount == 0 ? "PENDING" : "PARTIALLY_ALLOCATED";
+                            payment.UpdateDate = DateTime.UtcNow;
+                            payment.UpdateBy = reversedBy;
+                            payment.UpdateIp = ipAddress;
+                        }
+
+                        _context.TblPaymentAllocations.Remove(allocation);
+                    }
+
+                    await _context.SaveChangesAsync();
+                    await RefreshOutstandingSummary(companyId);
+                    await transaction.CommitAsync();
+
+                    _logger?.LogInformation($"[INVOICE_REVERSE] Invoice {invoiceNumber} has been marked cancelled/reversed while preserving history for audit.");
+
+                    response.Result = "pass";
+                    response.ErrorMessage = $"Invoice {invoiceNumber} was reversed/cancelled successfully. Original ledger record preserved for audit and active balance has been cleared.";
+                    response.Data = new
+                    {
+                        InvoiceNumber = invoiceNumber,
+                        CustomerId = invoiceCustomerId,
+                        ReversedAmount = originalAmount,
+                        HistoryPreserved = true,
+                        ActiveBalanceCleared = true
+                    };
+                    return response;
+                }
+                catch (Exception ex)
+                {
+                    await transaction.RollbackAsync();
+                    _logger?.LogError(ex, $"[INVOICE_REVERSE] Error reversing invoice {invoiceNumber}");
+                    response.Result = "fail";
+                    response.ErrorMessage = $"Error reversing invoice: {ex.Message}";
+                    return response;
+                }
+            }
+        }
+
+        /// <summary>
         /// Revert/Delete payment - mark as inactive and reverse all allocations
         /// </summary>
         public async Task<APIResponse> RevertPayment(
@@ -2237,7 +2443,7 @@ namespace store_app_apis.Service
         /// <summary>
         private async Task<APIResponse> AutoAllocatePaymentToInvoices(
             string companyId, string customerId, string paymentNumber, decimal paymentAmount,
-            string allocatedBy, string ipAddress)
+            string allocatedBy, string ipAddress, string? requestedInvoiceNumber = null)
         {
             APIResponse response = new APIResponse();
 
@@ -2247,14 +2453,18 @@ namespace store_app_apis.Service
                 {
                     _logger?.LogInformation($"[AUTO_ALLOCATE] Starting auto-allocation for payment {paymentNumber}, amount: ₹{paymentAmount}");
 
-                    // Get all outstanding invoices for customer (ordered by due date - oldest first)
-                    var outstandingInvoices = await _context.TblCustomerLedgers
-                        .Where(l => l.CompanyId == companyId 
-                            && l.CustomerId == customerId 
-                            && l.ReferenceType == "INVOICE" 
-                            && l.IsActive == true 
-                            && l.OutstandingAmount > 0)
-                        .OrderBy(l => l.OriginalDueDate)  // Oldest invoices first
+                    // Invoice-specific receipts stay on the selected invoice.
+                    var invoiceQuery = _context.TblCustomerLedgers
+                        .Where(l => l.CompanyId == companyId
+                            && l.CustomerId == customerId
+                            && l.ReferenceType == "INVOICE"
+                            && l.IsActive == true
+                            && l.OutstandingAmount > 0);
+                    if (!string.IsNullOrWhiteSpace(requestedInvoiceNumber))
+                        invoiceQuery = invoiceQuery.Where(l => l.ReferenceNumber == requestedInvoiceNumber);
+
+                    var outstandingInvoices = await invoiceQuery
+                        .OrderBy(l => l.OriginalDueDate)
                         .ToListAsync();
 
                     if (outstandingInvoices.Count == 0)
@@ -2351,4 +2561,6 @@ namespace store_app_apis.Service
         #endregion
     }
 }
+
+
 

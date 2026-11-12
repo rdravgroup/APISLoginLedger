@@ -79,6 +79,43 @@ public partial class TblInvoiceHeader
     [Column("totalamount")]
     [Precision(18, 2)]
     public decimal? TotalAmount { get; set; }
+    [Column("discount_amount")]
+    [Precision(18, 2)]
+    public decimal? DiscountAmount { get; set; }
+    [Column("itemwise_discount_amount")]
+    [Precision(18, 2)]
+    public decimal? ItemwiseDiscountAmount { get; set; }
+    [Column("invoicewise_discount_amount")]
+    [Precision(18, 2)]
+    public decimal? InvoicewiseDiscountAmount { get; set; }
+    [Column("overall_discount_value")]
+    [Precision(18, 2)]
+    public decimal? OverallDiscountValue { get; set; }
+    [Column("overall_discount_type")]
+    [MaxLength(20)]
+    public string? OverallDiscountType { get; set; }
+    [Column("cgst_amount")]
+    [Precision(18, 2)]
+    public decimal? CgstAmount { get; set; }
+
+    [Column("sgst_amount")]
+    [Precision(18, 2)]
+    public decimal? SgstAmount { get; set; }
+
+    [Column("igst_amount")]
+    [Precision(18, 2)]
+    public decimal? IgstAmount { get; set; }
+
+    [Column("total_gst_amount")]
+    [Precision(18, 2)]
+    public decimal? TotalGstAmount { get; set; }
+
+    [Column("gst_calculation_type")]
+    [MaxLength(20)]
+    public string? GstCalculationType { get; set; }
+
+    [Column("is_inter_state_supply")]
+    public bool IsInterStateSupply { get; set; } = false;
 
     [Column("Rec_Id")]
     public int RecId { get; set; }
@@ -141,3 +178,5 @@ public partial class TblInvoiceHeader
     [NotMapped]
     public ICollection<TblCompanyDeclaration> Declarations { get; set; } = new List<TblCompanyDeclaration>();
 }
+
+

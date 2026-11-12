@@ -18,3 +18,4 @@ namespace store_app_apis.Modal
         public string Password { get; set; } = string.Empty;
     }
 }
+

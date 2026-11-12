@@ -1,4 +1,4 @@
-﻿using AutoMapper;
+using AutoMapper;
 using DocumentFormat.OpenXml.InkML;
 using Microsoft.EntityFrameworkCore;
 using store_app_apis.Helper;
@@ -22,12 +22,12 @@ namespace store_app_apis.Container
         {
             try
             {
-                IQueryable<TblProduct> query = this._DBContext.TblProducts;
-                if (!isSuperAdmin)
+                IQueryable<TblProduct> query = this._DBContext.TblProducts.AsNoTracking();
+                if (!string.IsNullOrWhiteSpace(companyId))
                 {
-                    if (string.IsNullOrWhiteSpace(companyId)) return new List<ProductDTO>();
                     query = query.Where(p => p.CompanyId == companyId);
                 }
+                else if (!isSuperAdmin) return new List<ProductDTO>();
                 var productlist = await query.ToListAsync();
                 if (productlist != null && productlist.Count > 0)
                 {
@@ -48,11 +48,11 @@ namespace store_app_apis.Container
             try
             {
                 IQueryable<TblProduct> query = this._DBContext.TblProducts.Where(item => item.UniqueKeyID == code);
-                if (!isSuperAdmin)
+                if (!string.IsNullOrWhiteSpace(companyId))
                 {
-                    if (string.IsNullOrWhiteSpace(companyId)) return new ProductDTO();
                     query = query.Where(p => p.CompanyId == companyId);
                 }
+                else if (!isSuperAdmin) return new ProductDTO();
                 var productdata = await query.FirstOrDefaultAsync();
                 if (productdata != null)
                 {
@@ -72,11 +72,11 @@ namespace store_app_apis.Container
             try
             {
                 IQueryable<TblProduct> query = this._DBContext.TblProducts.Where(item => item.ProductName == name);
-                if (!isSuperAdmin)
+                if (!string.IsNullOrWhiteSpace(companyId))
                 {
-                    if (string.IsNullOrWhiteSpace(companyId)) return new List<ProductDTO>();
                     query = query.Where(p => p.CompanyId == companyId);
                 }
+                else if (!isSuperAdmin) return new List<ProductDTO>();
                 var productdata = await query.ToListAsync();
                 if (productdata != null)
                 {
@@ -95,8 +95,18 @@ namespace store_app_apis.Container
             APIResponse response = new APIResponse();
             try
             {
+                var validationError = ValidateProduct(product);
+                if (validationError != null)
+                {
+                    response.Result = "fail";
+                    response.ErrorMessage = validationError;
+                    response.responseCode = 400;
+                    return response;
+                }
+
                 string Result = string.Empty;
                 int processcount = 0;
+                TblProduct? savedProduct = null;
                 if (product != null)
                 {
                     using (var dbtransaction = await this._DBContext.Database.BeginTransactionAsync())
@@ -107,6 +117,7 @@ namespace store_app_apis.Container
                             : null;
                         if (_product != null)
                         {
+                            savedProduct = _product;
                             //update here
                             _product.ProductName = product.ProductName;
                             _product.Measurement = product.Measurement;
@@ -118,8 +129,16 @@ namespace store_app_apis.Container
                             _product.ScgstRate = product.ScgstRate;
                             _product.RateWithTax = product.RateWithTax;
                             _product.RateWithoutTax = product.RateWithoutTax;
+                            _product.DiscountType = NormalizeDiscountType(product.DiscountType);
+                            _product.DiscountValue = Math.Max(0m, product.DiscountValue ?? 0m);
                             _product.PurchaseRate = product.PurchaseRate;
                             _product.PurchaseRateDate = product.PurchaseRateDate;
+                            _product.StockQty = product.StockQty ?? _product.StockQty;
+                            _product.MinStockQty = product.MinStockQty ?? _product.MinStockQty;
+                            _product.MaxStockQty = product.MaxStockQty ?? _product.MaxStockQty;
+                            _product.ReorderLevel = product.ReorderLevel ?? _product.ReorderLevel;
+                            _product.LastPurchaseRate = product.LastPurchaseRate ?? _product.LastPurchaseRate;
+                            _product.LastPurchaseDate = product.LastPurchaseDate ?? _product.LastPurchaseDate;
                             _product.UpdateDate = DateTime.UtcNow;
                             _product.UpdateIp = product.UpdateIp;
                             _product.IsActive = product.IsActive;
@@ -141,14 +160,23 @@ namespace store_app_apis.Container
                                 ScgstRate = product.ScgstRate,
                                 RateWithTax = product.RateWithTax,
                                 RateWithoutTax = product.RateWithoutTax,
+                                DiscountType = NormalizeDiscountType(product.DiscountType),
+                                DiscountValue = Math.Max(0m, product.DiscountValue ?? 0m),
                                 PurchaseRate = product.PurchaseRate,
                                 PurchaseRateDate = product.PurchaseRateDate,
                                 CreateIp = product.CreateIp,
                                 IsActive = product.IsActive,
                                 Remark = product.Remark,
                                 UniqueKeyID = await UniqueKeyGenerator.GenerateKeyAsync(_DBContext, "PROD"),
-                                CompanyId = companyId
+                                CompanyId = companyId,
+                                StockQty = product.StockQty ?? 0,
+                                MinStockQty = product.MinStockQty ?? 0,
+                                MaxStockQty = product.MaxStockQty ?? 0,
+                                ReorderLevel = product.ReorderLevel ?? 0,
+                                LastPurchaseRate = product.LastPurchaseRate ?? product.PurchaseRate ?? 0,
+                                LastPurchaseDate = product.LastPurchaseDate ?? product.PurchaseRateDate
                             };
+                            savedProduct = _newproduct;
                             await this._DBContext.TblProducts.AddAsync(_newproduct);
                             // await this._DBContext.SaveChangesAsync();
                         }
@@ -161,6 +189,18 @@ namespace store_app_apis.Container
                             response.Result = "pass";
                             response.ErrorMessage = "Data saved successfully";
                             response.responseCode = 200;
+                            response.Data = new
+                            {
+                                uniqueKeyID = savedProduct?.UniqueKeyID,
+                                productName = savedProduct?.ProductName,
+                                measurement = savedProduct?.Measurement,
+                                categoryCode = savedProduct?.CategoryCode,
+                                rateWithoutTax = savedProduct?.RateWithoutTax,
+                                rateWithTax = savedProduct?.RateWithTax,
+                                totalGstRate = savedProduct?.TotalGstRate,
+                                discountType = savedProduct?.DiscountType,
+                                discountValue = savedProduct?.DiscountValue
+                            };
                         }
                         else
                         {
@@ -206,6 +246,61 @@ namespace store_app_apis.Container
             return response;
             // return new ResponseType() { KyValue = string.Empty, Result = "fail" };
         }
+
+        private static string? ValidateProduct(ProductDTO? product)
+        {
+            if (product == null) return "Product is required.";
+            if (string.IsNullOrWhiteSpace(product.ProductName)) return "Product name is required.";
+            if (product.ProductName.Length > 200) return "Product name cannot exceed 200 characters.";
+            if (product.Measurement?.Length > 10) return "Measurement cannot exceed 10 characters.";
+            if (product.HsnSacNumber?.Length > 20) return "HSN/SAC number cannot exceed 20 characters.";
+            if (product.CategoryCode?.Length > 20) return "Category code cannot exceed 20 characters.";
+            if (product.Remark?.Length > 200) return "Remark cannot exceed 200 characters.";
+            if (product.CreateIp?.Length > 20 || product.UpdateIp?.Length > 20) return "IP address cannot exceed 20 characters.";
+            if (product.UniqueKeyID?.Length > 20) return "Unique product ID cannot exceed 20 characters.";
+            if (product.CompanyId?.Length > 20) return "Company ID cannot exceed 20 characters.";
+            if (!string.IsNullOrWhiteSpace(product.DiscountType) && !new[] { "percentage", "manual" }.Contains(product.DiscountType.Trim().ToLowerInvariant())) return "Discount type must be percentage or manual.";
+            if (product.DiscountValue < 0) return "Discount value cannot be negative.";
+            if (string.Equals(product.DiscountType, "percentage", StringComparison.OrdinalIgnoreCase) && product.DiscountValue > 100) return "Discount percentage cannot exceed 100%.";
+
+            var numericFields = new (string Name, decimal? Value)[]
+            {
+                ("Rate without tax", product.RateWithoutTax),
+                ("Rate with tax", product.RateWithTax),
+                ("Purchase rate", product.PurchaseRate),
+                ("Stock quantity", product.StockQty),
+                ("Minimum stock quantity", product.MinStockQty),
+                ("Maximum stock quantity", product.MaxStockQty),
+                ("Reorder level", product.ReorderLevel),
+                ("Last purchase rate", product.LastPurchaseRate)
+            };
+            foreach (var field in numericFields)
+            {
+                if (field.Value is < 0m) return $"{field.Name} cannot be negative.";
+                if (field.Value.HasValue && field.Value.Value > 999999999999999.999m)
+                    return $"{field.Name} is too large. Maximum supported value is 999999999999999.999.";
+                if (field.Value.HasValue && decimal.Round(field.Value.Value, 3) != field.Value.Value)
+                    return $"{field.Name} can have at most 3 decimal places.";
+            }
+
+            var taxFields = new (string Name, decimal? Value)[]
+            {
+                ("CGST rate", product.CgstRate),
+                ("SGST rate", product.ScgstRate),
+                ("Total GST rate", product.TotalGstRate)
+            };
+            foreach (var field in taxFields)
+            {
+                if (field.Value is < 0m or > 100m) return $"{field.Name} must be between 0 and 100.";
+                if (field.Value.HasValue && decimal.Round(field.Value.Value, 2) != field.Value.Value)
+                    return $"{field.Name} can have at most 2 decimal places.";
+            }
+
+            return null;
+        }
+
+        private static string NormalizeDiscountType(string? value)
+            => string.Equals(value, "manual", StringComparison.OrdinalIgnoreCase) ? "manual" : "percentage";
 
         public async Task<APIResponse> RemoveProduct(string code, string? companyId, bool isSuperAdmin = false)
         {
@@ -253,3 +348,5 @@ namespace store_app_apis.Container
         }
     }
 }
+
+

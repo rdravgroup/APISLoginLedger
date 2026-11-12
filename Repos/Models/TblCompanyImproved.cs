@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using System;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
@@ -107,6 +107,57 @@ public class TblCompanyImproved
     [Column("account_address")]
     [StringLength(200)]
     public string? AccountAddress { get; set; }             // ✅ Optional
+    [Column("sales_invoice_rate_mode")]
+    [StringLength(20)]
+    [Unicode(false)]
+    public string SalesInvoiceRateMode { get; set; } = "without_tax";
+
+    [Column("default_product_category_code")]
+    [StringLength(50)]
+    [Unicode(false)]
+    public string? DefaultProductCategoryCode { get; set; }
+
+    [Column("invoice_display_number_mode")]
+    [StringLength(10)]
+    [Unicode(false)]
+    public string InvoiceDisplayNumberMode { get; set; } = "manual";
+
+    [Column("invoice_display_number_prefix")]
+    [StringLength(10)]
+    [Unicode(false)]
+    public string? InvoiceDisplayNumberPrefix { get; set; }
+
+    [Column("discount_mode")]
+    [StringLength(20)]
+    [Unicode(false)]
+    public string DiscountMode { get; set; } = "none";
+
+    [Column("discount_type")]
+    [StringLength(20)]
+    [Unicode(false)]
+    public string DiscountType { get; set; } = "percentage";
+
+    [Column("discount_value")]
+    [Precision(18, 2)]
+    public decimal DiscountValue { get; set; } = 0m;
+
+    [Column("currency_number_format")]
+    [StringLength(10)]
+    [Unicode(false)]
+    public string CurrencyNumberFormat { get; set; } = "en-IN";
+
+    [Column("invoice_pdf_file_name_format")]
+    [StringLength(30)]
+    [Unicode(false)]
+    public string InvoicePdfFileNameFormat { get; set; } = "company_year_display";
+
+    [Column("show_action_preview")] public bool ShowActionPreview { get; set; } = true;
+    [Column("show_action_pdf")] public bool ShowActionPdf { get; set; } = true;
+    [Column("show_action_pos_print")] public bool ShowActionPosPrint { get; set; } = true;
+    [Column("show_action_pos_preview")] public bool ShowActionPosPreview { get; set; } = true;
+    [Column("show_action_email")] public bool ShowActionEmail { get; set; } = true;
+    [Column("show_action_whatsapp")] public bool ShowActionWhatsApp { get; set; } = true;
+    [Column("show_action_statement")] public bool ShowActionStatement { get; set; } = true;
 
     // Audit Trail
     [Column("create_date", TypeName = "datetime")]

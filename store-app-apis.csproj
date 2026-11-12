@@ -14,6 +14,8 @@
     <!-- Enable deterministic builds for better caching -->
     <Deterministic>true</Deterministic>
     <UserSecretsId>d28acf3a-1785-4f8f-8199-81f28348f4f0</UserSecretsId>
+      <!-- Prevent temporary isolated build outputs from being treated as project content -->
+      <DefaultItemExcludes>$(DefaultItemExcludes);codex-build-check\**</DefaultItemExcludes>
     <!-- Suppress known MimeKit vulnerability warning (GHSA-g7hc-96xr-gvvx) pending upstream patch -->
     <NoWarn>$(NoWarn);NU1902</NoWarn>
   </PropertyGroup>
@@ -29,6 +31,8 @@
     <Compile Remove="Repos\Models\SalesProductInfoDTONM.cs" />
     <Compile Remove="Repos\Models\TblCompany.cs" />
     <Compile Remove="Repos\Models\TblInvoiceModel.cs" />
+  <!-- Exclude ad-hoc tools and helper projects to avoid duplicate Program/assembly attributes -->
+  <Compile Remove="Tools\**\*.cs" />
     <PackageReference Include="BCrypt.Net-Next" Version="4.0.3" />
     <PackageReference Include="Google.Apis.Auth" Version="1.73.0" />
     <PackageReference Include="QRCoder" Version="1.7.0" />

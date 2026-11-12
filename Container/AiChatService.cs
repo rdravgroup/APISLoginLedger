@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using store_app_apis.Modal;
@@ -14,12 +17,16 @@ namespace store_app_apis.Container
         private readonly StoreAppContext _context;
         private readonly IInvoiceContainer _invoiceContainer;
         private readonly ILogger<AiChatService> _logger;
+        private readonly IHttpClientFactory _httpFactory;
+        private readonly IConfiguration _config;
 
-        public AiChatService(StoreAppContext context, IInvoiceContainer invoiceContainer, ILogger<AiChatService> logger)
+        public AiChatService(StoreAppContext context, IInvoiceContainer invoiceContainer, ILogger<AiChatService> logger, IHttpClientFactory httpFactory, IConfiguration config)
         {
             _context = context;
             _invoiceContainer = invoiceContainer;
             _logger = logger;
+            _httpFactory = httpFactory;
+            _config = config;
         }
 
         public async Task<AiChatResponse> GetResponseAsync(AiChatRequest request, AiChatUserContext userContext, CancellationToken cancellationToken = default)
@@ -32,42 +39,66 @@ namespace store_app_apis.Container
 
             try
             {
-                var lower = message.ToLowerInvariant();
+                if (IsOpenAiToolCallingEnabled())
+                {
+                    var openAiAttempt = await TryGetOpenAiToolResponseAsync(message, userContext, cancellationToken);
+                    if (!string.IsNullOrWhiteSpace(openAiAttempt.Response))
+                    {
+                        return Reply($"Mode: OpenAI + ERP tools\n{openAiAttempt.Response}");
+                    }
 
-                if (LooksLikeInvoiceCreation(lower))
-                    return Reply(await TryCreateInvoiceAsync(message, userContext, cancellationToken));
+                    if (!string.IsNullOrWhiteSpace(openAiAttempt.FailureReason))
+                    {
+                        var localResponseWithReason = await GetLocalErpResponseAsync(message, userContext, cancellationToken);
+                        return Reply($"Mode: Local ERP tools\nOpenAI fallback reason: {openAiAttempt.FailureReason}\n{localResponseWithReason}");
+                    }
+                }
 
-                if (LooksLikeMonthWiseSales(lower))
-                    return Reply(await GetMonthWiseSalesAsync(userContext, cancellationToken));
-
-                if (LooksLikeInvoiceCount(lower))
-                    return Reply(await GetInvoiceCountAsync(lower, userContext, cancellationToken));
-
-                if (LooksLikeTotalSales(lower))
-                    return Reply(await GetTotalSalesAsync(lower, userContext, cancellationToken));
-
-                if (LooksLikePurchaseSummary(lower))
-                    return Reply(await GetPurchaseSummaryAsync(lower, userContext, cancellationToken));
-
-                if (LooksLikePaymentSummary(lower))
-                    return Reply(await GetPaymentSummaryAsync(lower, userContext, cancellationToken));
-
-                if (LooksLikeProductSummary(lower))
-                    return Reply(await GetProductSummaryAsync(lower, userContext, cancellationToken));
-
-                if (LooksLikeCustomerSummary(lower))
-                    return Reply(await GetCustomerSummaryAsync(userContext, cancellationToken));
-
-                if (lower.Contains("outstanding") || lower.Contains("receivable") || lower.Contains("a/r") || lower.Contains("ar ") || lower.Contains("ageing") || lower.Contains("aging"))
-                    return Reply(await GetOutstandingSummaryAsync(userContext, cancellationToken));
-
-                return Reply("I can answer live ERP questions using your current company data. Try one of these:\nTotal sales as of now\nHow many invoices were created in the past month?\nShow month-wise sales\nShow outstanding ageing\nShow low stock products\nShow purchase summary this month\nShow payments received this month\nCreate a sales invoice for 5 laptops for customer ABC");
+                var localResponse = await GetLocalErpResponseAsync(message, userContext, cancellationToken);
+                return Reply($"Mode: Local ERP tools\n{localResponse}");
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "AI chat live ERP action failed");
                 return Reply("I could not complete that ERP action due to a server-side error. Please try again or add a little more detail.");
             }
+        }
+
+        private async Task<string> GetLocalErpResponseAsync(string message, AiChatUserContext userContext, CancellationToken cancellationToken)
+        {
+            var lower = message.ToLowerInvariant();
+
+            if (LooksLikeInvoiceCreation(lower))
+                return await TryCreateInvoiceAsync(message, userContext, cancellationToken);
+
+            if (LooksLikeBusinessSummary(lower))
+                return await GetBusinessSummaryAsync(lower, userContext, cancellationToken);
+
+            if (LooksLikeMonthWiseSales(lower))
+                return await GetMonthWiseSalesAsync(userContext, cancellationToken);
+
+            if (LooksLikeInvoiceCount(lower))
+                return await GetInvoiceCountAsync(lower, userContext, cancellationToken);
+
+            if (LooksLikeTotalSales(lower))
+                return await GetTotalSalesAsync(lower, userContext, cancellationToken);
+
+            if (LooksLikePurchaseSummary(lower))
+                return await GetPurchaseSummaryAsync(lower, userContext, cancellationToken);
+
+            if (LooksLikePaymentSummary(lower))
+                return await GetPaymentSummaryAsync(lower, userContext, cancellationToken);
+
+            if (LooksLikeProductSummary(lower))
+                return await GetProductSummaryAsync(lower, userContext, cancellationToken);
+
+            if (LooksLikeCustomerSummary(lower))
+                return await GetCustomerSummaryAsync(userContext, cancellationToken);
+
+            if (lower.Contains("outstanding") || lower.Contains("receivable") || lower.Contains("a/r") || lower.Contains("ar ") || lower.Contains("ageing") || lower.Contains("aging"))
+                return await GetOutstandingSummaryAsync(userContext, cancellationToken);
+
+            return "I can answer live ERP questions using your current company data. Try one of these:\nTotal sales as of now\nHow many invoices were created in the past month?\nShow month-wise sales\nShow outstanding ageing\nShow low stock products\nShow purchase summary this month\nShow payments received this month\nCreate a sales invoice for 5 laptops for customer ABC";
         }
 
         private async Task<string> GetInvoiceCountAsync(string lower, AiChatUserContext userContext, CancellationToken ct)
@@ -194,6 +225,15 @@ namespace store_app_apis.Container
 
             return $"Customer summary\nTotal customers: {total}\nActive customers: {active}\nInactive customers: {inactive}";
         }
+        private async Task<string> GetBusinessSummaryAsync(string lower, AiChatUserContext userContext, CancellationToken ct)
+        {
+            var sales = await GetTotalSalesAsync(lower, userContext, ct);
+            var invoiceCount = await GetInvoiceCountAsync(lower, userContext, ct);
+            var receivables = await GetOutstandingSummaryAsync(userContext, ct);
+            var payments = await GetPaymentSummaryAsync(lower, userContext, ct);
+
+            return $"Business summary\nSales: {sales}\nInvoices: {invoiceCount}\nReceivables:\n{receivables}\nPayments:\n{payments}";
+        }
         private async Task<string> TryCreateInvoiceAsync(string message, AiChatUserContext userContext, CancellationToken ct)
         {
             if (!userContext.CanWrite)
@@ -307,6 +347,10 @@ namespace store_app_apis.Container
             return defaultToAllTime ? (new DateTime(2000, 1, 1), today.AddDays(1), "As of now") : (today.AddDays(-30), today.AddDays(1), "In the last 30 days");
         }
 
+        private static bool LooksLikeBusinessSummary(string lower) =>
+            lower.Contains("business") || lower.Contains("performance") || lower.Contains("sales and receivables") ||
+            (lower.Contains("sales") && (lower.Contains("receivable") || lower.Contains("outstanding") || lower.Contains("a/r") || lower.Contains("ar ")));
+
         private static bool LooksLikeInvoiceCreation(string lower) =>
             (lower.Contains("create") || lower.Contains("generate") || lower.Contains("make")) && lower.Contains("invoice");
 
@@ -330,6 +374,250 @@ namespace store_app_apis.Container
 
         private static bool LooksLikeCustomerSummary(string lower) =>
             lower.Contains("customer") && (lower.Contains("summary") || lower.Contains("how many") || lower.Contains("count") || lower.Contains("active"));
+        private string? ResolveOpenAiApiKey()
+        {
+            var configured = _config["Ai:OpenAI:ApiKey"];
+            if (!string.IsNullOrWhiteSpace(configured) && !configured.TrimStart().StartsWith("<"))
+            {
+                return configured;
+            }
+
+            var environmentKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+            return string.IsNullOrWhiteSpace(environmentKey) ? null : environmentKey;
+        }
+        private bool IsOpenAiToolCallingEnabled()
+        {
+            var apiKey = ResolveOpenAiApiKey();
+            return !string.IsNullOrWhiteSpace(apiKey) && _config.GetValue<bool>("Ai:OpenAI:EnableToolCalling", true);
+        }
+
+        private async Task<(string? Response, string? FailureReason)> TryGetOpenAiToolResponseAsync(string message, AiChatUserContext userContext, CancellationToken ct)
+        {
+            var apiKey = ResolveOpenAiApiKey();
+            if (string.IsNullOrWhiteSpace(apiKey)) return (null, "OPENAI_API_KEY was not available to the API process");
+
+            try
+            {
+                var endpoint = _config["Ai:OpenAI:Endpoint"] ?? "https://api.openai.com/v1/chat/completions";
+                var model = _config["Ai:OpenAI:Model"] ?? "gpt-4o-mini";
+                var client = _httpFactory.CreateClient();
+                using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+
+                var systemPrompt = _config["Ai:OpenAI:SystemPrompt"] ??
+                    "You are CodeXClear ERP assistant. Use the provided ERP tools for live business data and actions. Do not invent ERP figures. For questions involving both sales and receivables or overall business health, call get_business_summary. You may call multiple tools when needed. If creating an invoice, ask for missing customer/product/quantity details instead of guessing.";
+
+                var firstPayload = new
+                {
+                    model,
+                    messages = new object[]
+                    {
+                        new { role = "system", content = systemPrompt },
+                        new { role = "user", content = message }
+                    },
+                    tools = BuildOpenAiTools(),
+                    tool_choice = "auto",
+                    temperature = 0.1,
+                    max_tokens = 700
+                };
+
+                request.Content = new StringContent(JsonSerializer.Serialize(firstPayload), Encoding.UTF8, "application/json");
+                using var firstResponse = await client.SendAsync(request, ct);
+                var firstBody = await firstResponse.Content.ReadAsStringAsync(ct);
+                if (!firstResponse.IsSuccessStatusCode)
+                {
+                    _logger.LogWarning("OpenAI tool selection failed: {Status} {Body}", firstResponse.StatusCode, firstBody);
+                    return (null, $"OpenAI tool selection returned HTTP {(int)firstResponse.StatusCode} {firstResponse.StatusCode}: {ExtractOpenAiErrorSummary(firstBody)}");
+                }
+
+                using var firstDoc = JsonDocument.Parse(firstBody);
+                var firstMessage = firstDoc.RootElement.GetProperty("choices")[0].GetProperty("message");
+                if (!firstMessage.TryGetProperty("tool_calls", out var toolCalls) || toolCalls.ValueKind != JsonValueKind.Array || toolCalls.GetArrayLength() == 0)
+                {
+                    return (ExtractAssistantContent(firstMessage), null);
+                }
+
+                var followUpMessages = new List<object>
+                {
+                    new { role = "system", content = systemPrompt },
+                    new { role = "user", content = message }
+                };
+
+                var assistantToolCalls = new List<object>();
+                var toolResults = new List<object>();
+
+                foreach (var toolCall in toolCalls.EnumerateArray())
+                {
+                    var id = toolCall.GetProperty("id").GetString() ?? Guid.NewGuid().ToString("N");
+                    var function = toolCall.GetProperty("function");
+                    var name = function.GetProperty("name").GetString() ?? string.Empty;
+                    var arguments = function.TryGetProperty("arguments", out var argsEl) ? argsEl.GetString() ?? "{}" : "{}";
+
+                    assistantToolCalls.Add(new
+                    {
+                        id,
+                        type = "function",
+                        function = new { name, arguments }
+                    });
+
+                    var result = await ExecuteErpToolAsync(name, arguments, message, userContext, ct);
+                    toolResults.Add(new { role = "tool", tool_call_id = id, content = result });
+                }
+
+                followUpMessages.Add(new { role = "assistant", content = (string?)null, tool_calls = assistantToolCalls });
+                followUpMessages.AddRange(toolResults);
+
+                using var secondRequest = new HttpRequestMessage(HttpMethod.Post, endpoint);
+                secondRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                var secondPayload = new
+                {
+                    model,
+                    messages = followUpMessages,
+                    temperature = 0.1,
+                    max_tokens = 900
+                };
+                secondRequest.Content = new StringContent(JsonSerializer.Serialize(secondPayload), Encoding.UTF8, "application/json");
+
+                using var secondResponse = await client.SendAsync(secondRequest, ct);
+                var secondBody = await secondResponse.Content.ReadAsStringAsync(ct);
+                if (!secondResponse.IsSuccessStatusCode)
+                {
+                    _logger.LogWarning("OpenAI final response failed: {Status} {Body}", secondResponse.StatusCode, secondBody);
+                    return (string.Join("\n", toolResults.Select(r => r.GetType().GetProperty("content")?.GetValue(r)?.ToString()).Where(x => !string.IsNullOrWhiteSpace(x))), $"OpenAI final response returned HTTP {(int)secondResponse.StatusCode} {secondResponse.StatusCode}: {ExtractOpenAiErrorSummary(secondBody)}");
+                }
+
+                using var secondDoc = JsonDocument.Parse(secondBody);
+                var finalMessage = secondDoc.RootElement.GetProperty("choices")[0].GetProperty("message");
+                return (ExtractAssistantContent(finalMessage), null);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "OpenAI tool-calling failed. Falling back to local ERP assistant.");
+                return (null, $"{ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        private async Task<string> ExecuteErpToolAsync(string name, string argumentsJson, string originalMessage, AiChatUserContext userContext, CancellationToken ct)
+        {
+            var dateRange = GetJsonString(argumentsJson, "date_range");
+            var queryText = GetJsonString(argumentsJson, "query") ?? originalMessage;
+            var toolPrompt = string.Join(" ", new[] { dateRange, queryText, originalMessage }.Where(x => !string.IsNullOrWhiteSpace(x))).Trim();
+            var lower = toolPrompt.ToLowerInvariant();
+
+            return name switch
+            {
+                "get_business_summary" => await GetBusinessSummaryAsync(lower, userContext, ct),
+                "get_sales_total" => await GetTotalSalesAsync(lower, userContext, ct),
+                "get_invoice_count" => await GetInvoiceCountAsync(lower, userContext, ct),
+                "get_month_wise_sales" => await GetMonthWiseSalesAsync(userContext, ct),
+                "get_outstanding_ageing" => await GetOutstandingSummaryAsync(userContext, ct),
+                "get_purchase_summary" => await GetPurchaseSummaryAsync(lower, userContext, ct),
+                "get_payment_summary" => await GetPaymentSummaryAsync(lower, userContext, ct),
+                "get_product_stock_summary" => await GetProductSummaryAsync(lower, userContext, ct),
+                "get_customer_summary" => await GetCustomerSummaryAsync(userContext, ct),
+                "create_sales_invoice" => await TryCreateInvoiceAsync(GetJsonString(argumentsJson, "request") ?? originalMessage, userContext, ct),
+                _ => await GetLocalErpResponseAsync(originalMessage, userContext, ct)
+            };
+        }
+
+        private static object[] BuildOpenAiTools()
+        {
+            static object Tool(string name, string description, Dictionary<string, object> properties, string[] required) => new
+            {
+                type = "function",
+                function = new
+                {
+                    name,
+                    description,
+                    parameters = new
+                    {
+                        type = "object",
+                        properties,
+                        required,
+                        additionalProperties = false
+                    }
+                }
+            };
+
+            var dateRangeProperty = new Dictionary<string, object>
+            {
+                ["date_range"] = new { type = "string", description = "Natural date range from the user, for example today, this month, last month, last 30 days, this year, or as of now." }
+            };
+
+            return new object[]
+            {
+                Tool("get_business_summary", "Summarize business performance by combining sales, invoice count, receivables/outstanding, and payment receipts for a date range.", dateRangeProperty, new[] { "date_range" }),
+                Tool("get_sales_total", "Get total sales amount for a date range.", dateRangeProperty, new[] { "date_range" }),
+                Tool("get_invoice_count", "Count sales invoices for a date range.", dateRangeProperty, new[] { "date_range" }),
+                Tool("get_month_wise_sales", "Get month-wise sales for the current year.", new Dictionary<string, object>(), Array.Empty<string>()),
+                Tool("get_outstanding_ageing", "Get accounts receivable outstanding and ageing buckets.", new Dictionary<string, object>(), Array.Empty<string>()),
+                Tool("get_purchase_summary", "Get purchase invoice total, paid amount, and payable outstanding for a date range.", dateRangeProperty, new[] { "date_range" }),
+                Tool("get_payment_summary", "Get customer payment/receipt summary for a date range.", dateRangeProperty, new[] { "date_range" }),
+                Tool("get_product_stock_summary", "Get product stock, low stock, or out-of-stock summary.", new Dictionary<string, object> { ["query"] = new { type = "string", description = "The user's product or stock question." } }, new[] { "query" }),
+                Tool("get_customer_summary", "Get total, active, and inactive customer counts.", new Dictionary<string, object>(), Array.Empty<string>()),
+                Tool("create_sales_invoice", "Create a sales invoice only when the request includes enough customer, product, and quantity detail. The .NET API will validate and ask for clarification if needed.", new Dictionary<string, object> { ["request"] = new { type = "string", description = "The full invoice creation request from the user." } }, new[] { "request" })
+            };
+        }
+
+        private static string? ExtractAssistantContent(JsonElement message)
+        {
+            if (message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String)
+            {
+                return content.GetString();
+            }
+            return null;
+        }
+
+        private static string ExtractOpenAiErrorSummary(string responseBody)
+        {
+            if (string.IsNullOrWhiteSpace(responseBody)) return "No response body returned by OpenAI.";
+
+            try
+            {
+                using var doc = JsonDocument.Parse(responseBody);
+                if (doc.RootElement.TryGetProperty("error", out var error))
+                {
+                    var message = error.TryGetProperty("message", out var messageEl) && messageEl.ValueKind == JsonValueKind.String
+                        ? messageEl.GetString()
+                        : null;
+                    var type = error.TryGetProperty("type", out var typeEl) && typeEl.ValueKind == JsonValueKind.String
+                        ? typeEl.GetString()
+                        : null;
+                    var code = error.TryGetProperty("code", out var codeEl) && codeEl.ValueKind == JsonValueKind.String
+                        ? codeEl.GetString()
+                        : null;
+
+                    var parts = new[] { type, code, message }.Where(x => !string.IsNullOrWhiteSpace(x));
+                    return TruncateForDiagnostic(string.Join(" | ", parts));
+                }
+            }
+            catch
+            {
+                // Fall through to a short raw snippet when OpenAI sends non-JSON text.
+            }
+
+            return TruncateForDiagnostic(responseBody);
+        }
+
+        private static string TruncateForDiagnostic(string value)
+        {
+            var compact = Regex.Replace(value, @"\s+", " ").Trim();
+            return compact.Length <= 260 ? compact : compact[..260] + "...";
+        }
+        private static string? GetJsonString(string json, string propertyName)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json);
+                return doc.RootElement.TryGetProperty(propertyName, out var value) && value.ValueKind == JsonValueKind.String
+                    ? value.GetString()
+                    : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
         private static decimal? ExtractQuantity(string message)
         {
             var match = Regex.Match(message, @"\b(\d+(?:\.\d+)?)\b");
@@ -370,6 +658,18 @@ namespace store_app_apis.Container
         };
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

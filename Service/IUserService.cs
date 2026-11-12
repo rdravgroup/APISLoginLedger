@@ -44,6 +44,9 @@ namespace store_app_apis.Service
         /// Identifier may be either an email address or a username
         /// </summary>
         Task<TokenResponse?> LoginWithPassword(string identifier, string password);
+        Task<APIResponse> CreateManagedUser(string requestedByUsername, CreateManagedUserRequest request, string? clientIp, string applicationUrl);
+        Task<List<TblRole>> GetAssignableRoles(string username);
+        Task<APIResponse> UpdateManagedUser(string requestedByUsername, UpdateManagedUserRequest request);
 
         Task<APIResponse> UpdateStatus(string username, bool userstatus);
 		

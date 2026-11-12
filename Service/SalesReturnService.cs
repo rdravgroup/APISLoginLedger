@@ -10,6 +10,7 @@ using store_app_apis.Repos;
 using store_app_apis.Repos.Models;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
@@ -24,6 +25,7 @@ namespace store_app_apis.Service
         Task<APIResponse> ApproveInvoiceAsync(string invoiceNumber, string? companyId, string userId, string ip);
         Task<APIResponse> LockInvoiceAsync(string invoiceNumber, string? companyId, string reason, string userId, string ip);
         Task<APIResponse> UnlockInvoiceAsync(string invoiceNumber, string? companyId, string userId, string ip);
+        Task<List<SalesReturnableItemResponse>> GetReturnableItemsAsync(string invoiceNumber, string? companyId);
         Task<APIResponse> CreateSalesReturnAsync(SalesReturnCreateRequest req, string? effectiveCompanyId, string userId, string ip);
         Task<APIResponse> GetSalesReportAsync(SalesReportQuery query, bool isSuperAdmin);
         Task<(byte[] data, string fileName)> ExportSalesCsvAsync(SalesReportQuery query, bool isSuperAdmin);
@@ -228,6 +230,23 @@ namespace store_app_apis.Service
             var resp = new APIResponse();
             try
             {
+                var returnType = (req.ReturnType ?? "credit").Trim().ToLowerInvariant();
+                if (returnType is not ("credit" or "refund"))
+                    return Fail(resp, "Return type must be credit or refund.");
+
+                var paymentMode = (req.PaymentMode ?? string.Empty).Trim().ToLowerInvariant();
+                var refundDate = req.RefundDate;
+                if (returnType == "refund")
+                {
+                    if (refundDate is null || refundDate.Value == default)
+                        return Fail(resp, "Refund date is required.");
+                    if (paymentMode is not ("cash" or "bank_transfer" or "upi" or "card" or "cheque"))
+                        return Fail(resp, "Select a valid refund payment mode.");
+                    if ((paymentMode is "bank_transfer" or "cheque") && string.IsNullOrWhiteSpace(req.BankName))
+                        return Fail(resp, "Bank name is required for bank transfer and cheque refunds.");
+                }
+
+                await using var tx = await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
                 var inv = await FindInvoice(req.InvoiceNumber, effectiveCompanyId);
                 if (inv == null)
                     return Fail(resp, "Invoice not found or access denied");
@@ -240,12 +259,13 @@ namespace store_app_apis.Service
 
                 // Load sold items
                 var soldItems = await _db.TblSalesProductinfo_S
-                    .Where(s => s.InvoiceNumber == req.InvoiceNumber && s.IsInactive == false)
+                    .Where(s => s.InvoiceNumber == req.InvoiceNumber && s.IsInactive == false
+                        && s.InvoiceHeader.CompanyId == inv.CompanyId && s.InvoiceHeader.IsInactive == false)
                     .ToListAsync();
 
                 // Load previous return quantities per product
                 var prevReturnQtys = await _db.TblSalesReturns
-                    .Where(r => r.InvoiceNumber == req.InvoiceNumber)
+                    .Where(r => r.InvoiceNumber == req.InvoiceNumber && r.CompanyId == inv.CompanyId)
                     .SelectMany(r => r.Items)
                     .GroupBy(i => i.ProductId)
                     .Select(g => new { ProductId = g.Key, TotalReturned = g.Sum(i => i.Quantity) })
@@ -254,11 +274,21 @@ namespace store_app_apis.Service
                 var prevReturnDict = prevReturnQtys.ToDictionary(x => x.ProductId, x => x.TotalReturned);
 
                 // Validate return lines
+                if (req.Items.Select(line => line.ProductId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != req.Items.Count)
+                    return Fail(resp, "A product can only appear once in a return.");
+
+                var soldByProduct = soldItems.ToDictionary(s => s.ProductId, StringComparer.OrdinalIgnoreCase);
+                var requestedProductIds = req.Items.Select(line => line.ProductId).Distinct().ToList();
+                var returnProducts = (await _db.TblProducts
+                    .Where(product => requestedProductIds.Contains(product.UniqueKeyID))
+                    .ToListAsync())
+                    .ToDictionary(product => product.UniqueKeyID, StringComparer.OrdinalIgnoreCase);
                 foreach (var line in req.Items)
                 {
-                    var sold = soldItems.FirstOrDefault(s => s.ProductId == line.ProductId);
-                    if (sold == null)
+                    if (!soldByProduct.TryGetValue(line.ProductId, out var sold))
                         return Fail(resp, $"Product {line.ProductId} was not sold on invoice {req.InvoiceNumber}");
+                    if (!returnProducts.ContainsKey(line.ProductId))
+                        return Fail(resp, $"Product {line.ProductId} no longer exists.");
 
                     var alreadyReturned = prevReturnDict.TryGetValue(line.ProductId, out var pr) ? pr : 0;
                     var maxReturnable   = (sold.Quantity ?? 0) - alreadyReturned;
@@ -270,7 +300,6 @@ namespace store_app_apis.Service
                         return Fail(resp, $"{line.ProductId}: return qty {line.Quantity} exceeds returnable qty {maxReturnable} (sold: {sold.Quantity}, already returned: {alreadyReturned})");
                 }
 
-                await using var tx = await _db.Database.BeginTransactionAsync();
                 try
                 {
                     var returnNo     = await UniqueKeyGenerator.GenerateKeyAsync(_db, PrefixConstants.SalesReturn);
@@ -285,9 +314,15 @@ namespace store_app_apis.Service
                         CustomerId    = inv.CustomerId,
                         InvoiceNumber = req.InvoiceNumber,
                         ReturnDate    = DateTime.UtcNow,
-                        ReturnType    = req.ReturnType ?? "credit",
+                        ReturnType    = returnType,
                         Reason        = req.Reason,
                         Remark        = req.Remark,
+                        RefundDate    = returnType == "refund" ? refundDate : null,
+                        PaymentMode   = returnType == "refund" ? paymentMode : null,
+                        BankName      = returnType == "refund" ? req.BankName?.Trim() : null,
+                        BankRef       = returnType == "refund" ? req.BankRef?.Trim() : null,
+                        ChequeNo      = returnType == "refund" ? req.ChequeNo?.Trim() : null,
+                        ChequeDate    = returnType == "refund" ? req.ChequeDate : null,
                         Status        = "approved",
                         CreditNoteNo  = creditNoteNo,
                         CreateBy      = userId,
@@ -301,8 +336,17 @@ namespace store_app_apis.Service
 
                     foreach (var line in req.Items)
                     {
-                        var taxable   = Math.Round(line.Quantity * line.Rate, 2);
-                        var gstAmt    = Math.Round(taxable * (line.GstRate / 100m), 2);
+                        var sold = soldByProduct[line.ProductId];
+                        var soldQuantity = sold.Quantity ?? 0m;
+                        var unitTaxable = sold.TaxableAmount.HasValue && soldQuantity > 0m
+                            ? sold.TaxableAmount.Value / soldQuantity
+                            : sold.RateWithoutTax ?? sold.RateWithTax ?? line.Rate;
+                        var gstRate = sold.GstRate.GetValueOrDefault() > 0m
+                            ? sold.GstRate!.Value
+                            : (sold.CgstRate ?? 0m) + (sold.SgstRate ?? 0m) + (sold.IgstRate ?? 0m);
+                        var rate = Math.Round(unitTaxable, 4);
+                        var taxable = Math.Round(line.Quantity * rate, 2);
+                        var gstAmt    = Math.Round(taxable * (gstRate / 100m), 2);
                         var lineTotal = taxable + gstAmt;
 
                         subtotal   += taxable;
@@ -313,11 +357,11 @@ namespace store_app_apis.Service
                         {
                             ReturnNo      = returnNo,
                             ProductId     = line.ProductId,
-                            ProductName   = line.ProductName,
+                            ProductName   = returnProducts[line.ProductId].ProductName ?? line.ProductName,
                             Quantity      = line.Quantity,
-                            Rate          = line.Rate,
+                            Rate          = rate,
                             TaxableAmount = taxable,
-                            GstRate       = line.GstRate,
+                            GstRate       = gstRate,
                             GstAmount     = gstAmt,
                             TotalAmount   = lineTotal
                         });
@@ -327,6 +371,31 @@ namespace store_app_apis.Service
                     ret.TotalGstAmount = Math.Round(totalGst, 2);
                     ret.GrandTotal     = Math.Round(grandTotal, 2);
 
+                    if (returnType == "refund")
+                    {
+                        var activePaymentNumbers = await _db.TblCustomerPayments.AsNoTracking()
+                            .Where(payment => payment.CompanyId == inv.CompanyId
+                                && payment.CustomerId == inv.CustomerId
+                                && payment.IsActive == true)
+                            .Select(payment => payment.PaymentNumber)
+                            .ToListAsync();
+                        var paidAgainstInvoice = activePaymentNumbers.Count == 0 ? 0m :
+                            await _db.TblPaymentAllocations.AsNoTracking()
+                                .Where(allocation => allocation.CompanyId == inv.CompanyId
+                                    && allocation.CustomerId == inv.CustomerId
+                                    && allocation.InvoiceNumber == req.InvoiceNumber
+                                    && activePaymentNumbers.Contains(allocation.PaymentNumber))
+                                .SumAsync(allocation => (decimal?)allocation.AllocatedAmount) ?? 0m;
+                        var refundsAlreadyPaid = await _db.TblSalesReturns.AsNoTracking()
+                            .Where(previous => previous.CompanyId == inv.CompanyId
+                                && previous.InvoiceNumber == req.InvoiceNumber
+                                && previous.ReturnType == "refund"
+                                && previous.Status == "approved")
+                            .SumAsync(previous => (decimal?)previous.GrandTotal) ?? 0m;
+                        var refundableBalance = Math.Max(0m, paidAgainstInvoice - refundsAlreadyPaid);
+                        if (ret.GrandTotal > refundableBalance)
+                            return Fail(resp, $"Refund exceeds the amount actually received for this invoice. Maximum remaining refundable amount: {refundableBalance:N2}. Use a credit note for any unpaid balance.");
+                    }
                     await _db.TblSalesReturns.AddAsync(ret);
 
                     // Update invoice total_returns
@@ -338,15 +407,16 @@ namespace store_app_apis.Service
                     // Stock: items returned go back into inventory (RETURN_IN)
                     foreach (var line in req.Items)
                     {
-                        var product    = await _db.TblProducts.FirstOrDefaultAsync(p => p.UniqueKeyID == line.ProductId);
-                        decimal before = product?.StockQty ?? 0m;
+                        var product = returnProducts[line.ProductId];
+                        decimal before = product.StockQty ?? 0m;
                         decimal after  = before + line.Quantity;
 
-                        if (product != null)
-                        {
-                            product.StockQty = after;
-                            _db.Entry(product).Property(e => e.StockQty).IsModified = true;
-                        }
+                        product.StockQty = after;
+                        _db.Entry(product).Property(e => e.StockQty).IsModified = true;
+                        var sold = soldByProduct[line.ProductId];
+                        var rate = sold.TaxableAmount.HasValue && (sold.Quantity ?? 0m) > 0m
+                            ? Math.Round(sold.TaxableAmount.Value / sold.Quantity!.Value, 4)
+                            : sold.RateWithoutTax ?? sold.RateWithTax ?? line.Rate;
 
                         await _db.TblStockMovements.AddAsync(new TblStockMovement
                         {
@@ -356,7 +426,7 @@ namespace store_app_apis.Service
                             ReferenceType = "SALES_RETURN",
                             ReferenceNo   = returnNo,
                             Quantity      = line.Quantity,
-                            Rate          = line.Rate,
+                            Rate          = rate,
                             StockBefore   = before,
                             StockAfter    = after,
                             MovementDate  = DateTime.UtcNow,
@@ -390,10 +460,68 @@ namespace store_app_apis.Service
                         IsActive          = true
                     });
 
+                    if (returnType == "refund")
+                    {
+                        var accountName = paymentMode == "cash"
+                            ? "Cash"
+                            : string.IsNullOrWhiteSpace(req.BankName) ? paymentMode : req.BankName.Trim();
+                        _db.TblCashBankLedgers.Add(new TblCashBankLedger
+                        {
+                            CompanyId = cid,
+                            TransactionType = "SALES_REFUND",
+                            ReferenceNumber = returnNo,
+                            TransactionDate = refundDate!.Value,
+                            PaymentMode = paymentMode,
+                            BankName = req.BankName?.Trim(),
+                            AccountName = accountName,
+                            BankRef = req.BankRef?.Trim() ?? req.ChequeNo?.Trim(),
+                            ChequeNo = req.ChequeNo?.Trim(),
+                            ChequeDate = req.ChequeDate,
+                            DebitAmount = 0m,
+                            CreditAmount = grandTotal,
+                            Description = $"Sales refund {returnNo} against invoice {req.InvoiceNumber}; credit note {creditNoteNo}",
+                            CreateBy = userId,
+                            CreateDate = DateTime.UtcNow,
+                            CreateIp = ip
+                        });
+
+                        await _db.TblCustomerLedgers.AddAsync(new TblCustomerLedger
+                        {
+                            CompanyId = cid,
+                            CustomerId = inv.CustomerId,
+                            ReferenceType = "REFUND",
+                            ReferenceNumber = returnNo,
+                            ReferenceDate = refundDate.Value,
+                            DebitAmount = grandTotal,
+                            CreditAmount = 0m,
+                            OutstandingAmount = grandTotal,
+                            OriginalDueDate = refundDate.Value,
+                            DaysOverdue = 0,
+                            AgeingBucket = "0-30",
+                            Description = $"Cash refund {returnNo} via {paymentMode} | Sales return {returnNo} | Credit Note {creditNoteNo}",
+                            Notes = req.BankRef?.Trim(),
+                            IsReconciled = false,
+                            CreateDate = DateTime.UtcNow,
+                            CreateBy = userId,
+                            CreateIp = ip,
+                            IsActive = true
+                        });
+                    }
+
                     // Audit log
-                    await WriteAudit("CREATE", "SalesReturn", returnNo, userId, cid, ip,
-                        oldValues: null,
-                        newValues: $"Invoice={req.InvoiceNumber},ReturnNo={returnNo},CreditNoteNo={creditNoteNo},Amount={grandTotal},Type={req.ReturnType}");
+                    _db.TblAuditLogs.Add(new TblAuditLog
+                    {
+                        Action = "CREATE",
+                        Entity = "SalesReturn",
+                        EntityId = returnNo,
+                        ActorUserId = userId,
+                        ActorCompanyId = cid,
+                        TargetCompanyId = cid,
+                        IsCrossCompany = false,
+                        ActionTime = DateTime.UtcNow,
+                        IpAddress = ip,
+                        NewValues = $"Invoice={req.InvoiceNumber},ReturnNo={returnNo},CreditNoteNo={creditNoteNo},Amount={grandTotal},Type={returnType},Reason={req.Reason},PaymentMode={paymentMode}"
+                    });
 
                     await _db.SaveChangesAsync();
                     await tx.CommitAsync();
@@ -410,9 +538,12 @@ namespace store_app_apis.Service
                     {
                         ReturnNo      = returnNo,
                         CreditNoteNo  = creditNoteNo,
-                        ReturnType    = req.ReturnType ?? "credit",
+                        ReturnType    = returnType,
                         GrandTotal    = grandTotal,
                         InvoiceNumber = req.InvoiceNumber,
+                        ReturnDate    = ret.ReturnDate,
+                        RefundDate    = ret.RefundDate,
+                        PaymentMode   = ret.PaymentMode,
                         Message       = $"Return {returnNo} created. Credit note {creditNoteNo} issued."
                     };
                     return resp;
@@ -463,6 +594,51 @@ namespace store_app_apis.Service
 
         // ── Private helpers ───────────────────────────────────────────────────
 
+        public async Task<List<SalesReturnableItemResponse>> GetReturnableItemsAsync(string invoiceNumber, string? companyId)
+        {
+            var invoice = await FindInvoice(invoiceNumber, companyId);
+            if (invoice == null || invoice.IsLocked || invoice.IsInactive)
+                return new List<SalesReturnableItemResponse>();
+
+            var soldItems = await _db.TblSalesProductinfo_S.AsNoTracking()
+                .Where(item => item.InvoiceNumber == invoiceNumber && item.IsInactive == false
+                    && item.InvoiceHeader.CompanyId == invoice.CompanyId && item.InvoiceHeader.IsInactive == false)
+                .ToListAsync();
+            var returnedQuantities = await _db.TblSalesReturns.AsNoTracking()
+                .Where(salesReturn => salesReturn.InvoiceNumber == invoiceNumber && salesReturn.CompanyId == invoice.CompanyId)
+                .SelectMany(salesReturn => salesReturn.Items)
+                .GroupBy(item => item.ProductId)
+                .Select(group => new { ProductId = group.Key, Quantity = group.Sum(item => item.Quantity) })
+                .ToDictionaryAsync(row => row.ProductId, row => row.Quantity);
+            var productIds = soldItems.Select(item => item.ProductId).Distinct().ToList();
+            var products = await _db.TblProducts.AsNoTracking()
+                .Where(product => productIds.Contains(product.UniqueKeyID))
+                .ToDictionaryAsync(product => product.UniqueKeyID);
+
+            return soldItems.Select(item =>
+            {
+                var soldQuantity = item.Quantity ?? 0m;
+                var previouslyReturned = returnedQuantities.TryGetValue(item.ProductId, out var quantity) ? quantity : 0m;
+                var taxableUnitRate = item.TaxableAmount.HasValue && soldQuantity > 0m
+                    ? item.TaxableAmount.Value / soldQuantity
+                    : item.RateWithoutTax ?? item.RateWithTax ?? 0m;
+                var gstRate = item.GstRate.GetValueOrDefault() > 0m
+                    ? item.GstRate!.Value
+                    : (item.CgstRate ?? 0m) + (item.SgstRate ?? 0m) + (item.IgstRate ?? 0m);
+                products.TryGetValue(item.ProductId, out var product);
+                return new SalesReturnableItemResponse
+                {
+                    ProductId = item.ProductId,
+                    ProductName = product?.ProductName,
+                    SoldQuantity = soldQuantity,
+                    PreviouslyReturnedQuantity = previouslyReturned,
+                    ReturnableQuantity = Math.Max(0m, soldQuantity - previouslyReturned),
+                    Rate = Math.Round(taxableUnitRate, 4),
+                    GstRate = gstRate
+                };
+            }).Where(item => item.ReturnableQuantity > 0m).ToList();
+        }
+
         private async Task<TblInvoiceHeader?> FindInvoice(string invoiceNumber, string? companyId)
         {
             var q = _db.TblInvoicesHeaders
@@ -492,7 +668,7 @@ namespace store_app_apis.Service
             if (q.FromDate.HasValue)
                 invoices = invoices.Where(i => i.InvoiceDate >= q.FromDate.Value);
             if (q.ToDate.HasValue)
-                invoices = invoices.Where(i => i.InvoiceDate <= q.ToDate.Value);
+                invoices = invoices.Where(i => i.InvoiceDate < q.ToDate.Value.Date.AddDays(1));
 
             var rawList = await invoices
                 .Select(i => new
@@ -558,16 +734,18 @@ namespace store_app_apis.Service
             else if (!string.IsNullOrWhiteSpace(q.CompanyId))
                 returns = returns.Where(r => r.CompanyId == q.CompanyId);
 
+            if (!string.IsNullOrWhiteSpace(q.CustomerId))
+                returns = returns.Where(r => r.CustomerId == q.CustomerId);
             if (q.FromDate.HasValue)
                 returns = returns.Where(r => r.ReturnDate >= q.FromDate.Value);
             if (q.ToDate.HasValue)
-                returns = returns.Where(r => r.ReturnDate <= q.ToDate.Value);
+                returns = returns.Where(r => r.ReturnDate < q.ToDate.Value.Date.AddDays(1));
 
             var rawList = await returns
                 .Select(r => new
                 {
                     r.ReturnNo, r.InvoiceNumber, r.ReturnDate,
-                    r.CustomerId, r.ReturnType, r.GrandTotal, r.CreditNoteNo, r.Reason
+                    r.CustomerId, r.ReturnType, r.GrandTotal, r.CreditNoteNo, r.Reason, r.RefundDate, r.PaymentMode
                 })
                 .ToListAsync();
 
@@ -608,7 +786,9 @@ namespace store_app_apis.Service
                 ReturnType       = x.ReturnType,
                 GrandTotal       = x.GrandTotal,
                 CreditNoteNo     = x.CreditNoteNo,
-                Reason           = x.Reason
+                Reason           = x.Reason,
+                RefundDate       = x.RefundDate,
+                PaymentMode      = x.PaymentMode
             }).OrderByDescending(r => r.ReturnDate).ToList();
         }
 
@@ -631,13 +811,14 @@ namespace store_app_apis.Service
         private static byte[] BuildReturnCsv(List<SalesReturnReportRow> rows)
         {
             var sb = new StringBuilder();
-            sb.AppendLine("ReturnNo,InvoiceNumber,DisplayNo,ReturnDate,Customer,ReturnType,GrandTotal,CreditNoteNo,Reason");
+            sb.AppendLine("ReturnNo,InvoiceNumber,DisplayNo,ReturnDate,Customer,ReturnType,GrandTotal,CreditNoteNo,RefundDate,PaymentMode,Reason");
             foreach (var r in rows)
                 sb.AppendLine(string.Join(",",
                     C(r.ReturnNo), C(r.InvoiceNumber), C(r.DisplayInvNumber),
                     r.ReturnDate.ToString("yyyy-MM-dd"),
-                    C(r.CustomerName), C(r.ReturnType), r.GrandTotal,
-                    C(r.CreditNoteNo), C(r.Reason)
+                    C(r.CustomerName), C(r.ReturnType), C(r.GrandTotal.ToString("N2", CultureInfo.GetCultureInfo("en-IN"))),
+                    C(r.CreditNoteNo), r.RefundDate?.ToString("yyyy-MM-dd") ?? "",
+                    C(r.PaymentMode), C(r.Reason)
                 ));
             return Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(sb.ToString())).ToArray();
         }
@@ -684,3 +865,4 @@ namespace store_app_apis.Service
         }
     }
 }
+

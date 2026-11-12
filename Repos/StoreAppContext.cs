@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using DocumentFormat.OpenXml.ExtendedProperties;
 using Microsoft.EntityFrameworkCore;
@@ -23,6 +23,7 @@ public partial class StoreAppContext : DbContext
 
        public virtual DbSet<TblSalesReturn>     TblSalesReturns      { get; set; }
         public virtual DbSet<TblSalesReturnItem> TblSalesReturnItems  { get; set; }
+       public virtual DbSet<TblCashBankLedger> TblCashBankLedgers { get; set; } = null!;
 
 
     // --- PASTE INSIDE StoreAppContext class ---
@@ -48,6 +49,9 @@ public partial class StoreAppContext : DbContext
     public virtual DbSet<TblPurchaseInvoice> TblPurchaseInvoices { get; set; } = null!;
     public virtual DbSet<TblPurchaseInvoiceItem> TblPurchaseInvoiceItems { get; set; } = null!;
     public virtual DbSet<TblPurchasePayment> TblPurchasePayments { get; set; } = null!;
+    public virtual DbSet<TblPurchaseRefund> TblPurchaseRefunds { get; set; } = null!;
+    public virtual DbSet<TblPurchaseCashBankLedger> TblPurchaseCashBankLedgers { get; set; } = null!;
+    public virtual DbSet<TblPurchasePaymentAllocation> TblPurchasePaymentAllocations { get; set; } = null!;
     public virtual DbSet<TblPurchaseReturn> TblPurchaseReturns { get; set; } = null!;
     public virtual DbSet<TblPurchaseReturnItem> TblPurchaseReturnItems { get; set; } = null!;
     public virtual DbSet<TblPurchaseLedger> TblPurchaseLedgers { get; set; } = null!;
@@ -125,6 +129,8 @@ public partial class StoreAppContext : DbContext
     public virtual DbSet<store_app_apis.Repos.Models.TblServiceOfInterest> TblServiceOfInterests { get; set; }
 
     public virtual DbSet<TblAuditLog> TblAuditLogs { get; set; }  // ✅ Tenant audit log
+    public virtual DbSet<store_app_apis.Repos.Models.TblAiTelemetry> TblAiTelemetries { get; set; }
+    public virtual DbSet<store_app_apis.Repos.Models.TblAiUsageAggregate> TblAiUsageAggregates { get; set; }
 
     //////////////////////////////////################################payment###############///////////////////
 
@@ -132,11 +138,29 @@ public partial class StoreAppContext : DbContext
     /// <param name="modelBuilder"></param>
     //    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     //#warning To protect potentially sensitive information in your connection string, you should move it out of source code. You can avoid scaffolding the connection string by using the Name= syntax to read it from configuration - see https://go.microsoft.com/fwlink/?linkid=2131148. For more guidance on storing connection strings, see https://go.microsoft.com/fwlink/?LinkId=723263.
-    //        => optionsBuilder.UseSqlServer("Server=tcp:db48413.public.databaseasp.net,1433;Initial Catalog=db48413;Persist Security Info=True;User ID=db48413;Password=4f#FpX9_-3mE;TrustServerCertificate=True;");
+    //        => optionsBuilder.UseSqlServer("<connection-string-from-config>");
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<UniqueKeyTracker>().ToTable("UniqueKeyTracker"); // ✅ Map to table
         modelBuilder.Entity<UniqueKeyTracker>().HasKey(t => t.Prefix); // ✅ Define primary key
+
+        modelBuilder.Entity<TblPurchaseInvoice>()
+            .HasMany(invoice => invoice.Items)
+            .WithOne()
+            .HasForeignKey(item => item.PiNumber)
+            .HasPrincipalKey(invoice => invoice.PiNumber);
+
+        modelBuilder.Entity<TblPurchaseOrder>()
+            .HasMany(order => order.Items)
+            .WithOne()
+            .HasForeignKey(item => item.PoNumber)
+            .HasPrincipalKey(order => order.PoNumber);
+
+        modelBuilder.Entity<TblPurchaseReturn>()
+            .HasMany(purchaseReturn => purchaseReturn.Items)
+            .WithOne()
+            .HasForeignKey(item => item.ReturnNo)
+            .HasPrincipalKey(purchaseReturn => purchaseReturn.ReturnNo);
 
         // Configure improved company model
         modelBuilder.Entity<TblCompanyImproved>()
@@ -396,6 +420,32 @@ public partial class StoreAppContext : DbContext
                 .OnDelete(DeleteBehavior.Restrict);
         });
         modelBuilder.HasSequence("Rec_ID").StartsAt(1000L);
+
+        // AI telemetry tables
+        modelBuilder.Entity<store_app_apis.Repos.Models.TblAiTelemetry>(entity =>
+        {
+            entity.ToTable("tbl_ai_telemetry");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Id).HasColumnName("Id").ValueGeneratedOnAdd();
+            entity.Property(e => e.CompanyId).HasMaxLength(50).IsRequired();
+            entity.Property(e => e.UserId).HasMaxLength(100);
+            entity.Property(e => e.Prompt).HasMaxLength(4000);
+            entity.Property(e => e.ResponseSnippet).HasMaxLength(2000);
+            entity.Property(e => e.TokensEstimated).HasColumnName("TokensEstimated");
+            entity.Property(e => e.CreatedAt).HasColumnType("datetime2").HasDefaultValueSql("(getutcdate())");
+            entity.HasIndex(e => e.CompanyId);
+            entity.HasIndex(e => e.CreatedAt);
+        });
+
+        modelBuilder.Entity<store_app_apis.Repos.Models.TblAiUsageAggregate>(entity =>
+        {
+            entity.ToTable("tbl_ai_usage_aggregate");
+            entity.HasKey(e => e.CompanyId);
+            entity.Property(e => e.CompanyId).HasMaxLength(50).IsRequired();
+            entity.Property(e => e.TotalRequests).HasDefaultValue(0);
+            entity.Property(e => e.TotalTokens).HasDefaultValue(0);
+            entity.Property(e => e.LastUpdated).HasColumnType("datetime2").HasDefaultValueSql("(getutcdate())");
+        });
         // Service of Interest mapping
         modelBuilder.Entity<store_app_apis.Repos.Models.TblServiceOfInterest>(entity =>
         {
@@ -476,6 +526,28 @@ public partial class StoreAppContext : DbContext
         modelBuilder.Entity<TblState>().HasKey(s => s.StateCode);
 
         // TblUser entity configuration
+        
+        // Remember Me refresh token configuration
+        modelBuilder.Entity<TblRefreshtoken>(entity =>
+        {
+            entity.ToTable("tbl_refreshtoken");
+            entity.HasKey(e => e.Id).HasName("PK_tbl_refreshtoken");
+            entity.Property(e => e.Id).HasColumnName("id").ValueGeneratedOnAdd();
+            entity.Property(e => e.Userid).HasColumnName("userid").HasMaxLength(100).IsUnicode(false).IsRequired();
+            entity.Property(e => e.Tokenid).HasColumnName("tokenid").HasMaxLength(64).IsUnicode(false);
+            entity.Property(e => e.Refreshtoken).HasColumnName("refreshtoken").IsUnicode(false);
+            entity.Property(e => e.TokenHash).HasColumnName("token_hash").HasMaxLength(128).IsUnicode(false);
+            entity.Property(e => e.DeviceId).HasColumnName("device_id").HasMaxLength(64).IsUnicode(false);
+            entity.Property(e => e.DeviceInfo).HasColumnName("device_info").HasMaxLength(500).IsUnicode(false);
+            entity.Property(e => e.CreatedAt).HasColumnName("created_at").HasColumnType("datetime2").HasDefaultValueSql("getutcdate()");
+            entity.Property(e => e.ExpiresAt).HasColumnName("expires_at").HasColumnType("datetime2");
+            entity.Property(e => e.RevokedAt).HasColumnName("revoked_at").HasColumnType("datetime2");
+            entity.Property(e => e.IsRevoked).HasColumnName("is_revoked").HasDefaultValue(false);
+            entity.Property(e => e.CreatedIp).HasColumnName("created_ip").HasMaxLength(64).IsUnicode(false);
+            entity.HasIndex(e => new { e.Userid, e.DeviceId, e.IsRevoked });
+            entity.HasIndex(e => e.TokenHash);
+        });
+
         modelBuilder.Entity<TblUser>(entity =>
         {
             // Use Email as the primary key to match the database schema
@@ -552,6 +624,20 @@ public partial class StoreAppContext : DbContext
 
             entity.Property(e => e.UpdatedAt)
                 .HasDefaultValueSql("getutcdate()");
+
+            entity.Property(e => e.PinHash)
+                .HasColumnName("pin_hash")
+                .HasMaxLength(255)
+                .IsUnicode(false);
+
+            entity.Property(e => e.PinSalt)
+                .HasColumnName("pin_salt")
+                .HasMaxLength(255)
+                .IsUnicode(false);
+
+            entity.Property(e => e.PinUpdatedAt)
+                .HasColumnName("pin_updated_at")
+                .HasColumnType("datetime2");
 
             entity.Property(e => e.AuthProvider)
                 .HasDefaultValue("EmailPassword");

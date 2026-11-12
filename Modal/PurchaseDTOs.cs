@@ -161,6 +161,7 @@ namespace store_app_apis.Modal
     // ── Purchase Payment ──────────────────────────────────────────────────────
     public class PurchasePaymentDto
     {
+        public long?    PaymentId    { get; set; }
         public string?  PaymentNo     { get; set; }
         public string   CompanyId     { get; set; } = null!;
         public string   VendorId      { get; set; } = null!;
@@ -176,8 +177,57 @@ namespace store_app_apis.Modal
         public string?  BankName      { get; set; }
         public decimal  TdsDeducted   { get; set; }
         public decimal  NetPaid       { get; set; }
+        public decimal  AllocatedAmount { get; set; }
+        public decimal  AvailableAmount { get; set; }
         public string?  Notes         { get; set; }
         public bool     IsReconciled  { get; set; }
+    }
+
+    public class PurchasePaymentAllocationRequest
+    {
+        public List<PurchasePaymentAllocationItemDto> Allocations { get; set; } = new();
+    }
+
+    public class PurchasePaymentAllocationItemDto
+    {
+        public string PiNumber { get; set; } = null!;
+        public decimal Amount { get; set; }
+    }
+
+    // ── Vendor Refund ────────────────────────────────────────────────────────
+    public class PurchaseRefundDto
+    {
+        public long? RefundId { get; set; }
+        public string? RefundNo { get; set; }
+        public string CompanyId { get; set; } = null!;
+        public string VendorId { get; set; } = null!;
+        public string? VendorName { get; set; }
+        public string RefundType { get; set; } = "advance";
+        public string? PiNumber { get; set; }
+        public string? ReturnNo { get; set; }
+        public DateTime RefundDate { get; set; }
+        public string PaymentMode { get; set; } = "cash";
+        public decimal RefundAmount { get; set; }
+        public string? BankRef { get; set; }
+        public string? ChequeNo { get; set; }
+        public DateTime? ChequeDate { get; set; }
+        public string? BankName { get; set; }
+        public string? Notes { get; set; }
+    }
+
+    public class PurchaseCashBankLedgerDto
+    {
+        public long LedgerId { get; set; }
+        public string TransactionType { get; set; } = null!;
+        public string ReferenceNumber { get; set; } = null!;
+        public DateTime TransactionDate { get; set; }
+        public string PaymentMode { get; set; } = null!;
+        public string? BankName { get; set; }
+        public string AccountName { get; set; } = null!;
+        public string? BankRef { get; set; }
+        public decimal DebitAmount { get; set; }
+        public decimal CreditAmount { get; set; }
+        public string? Description { get; set; }
     }
 
     // ── Purchase Return ───────────────────────────────────────────────────────
@@ -198,13 +248,19 @@ namespace store_app_apis.Modal
         public string?  ReturnNo      { get; set; }
         public string   CompanyId     { get; set; } = null!;
         public string   VendorId      { get; set; } = null!;
+        public string?  VendorName    { get; set; }
         public string?  PiNumber      { get; set; }
         public DateTime ReturnDate    { get; set; }
+        public DateTime? DueDate      { get; set; }
+        public bool     IsOverdue     { get; set; }
+        public int      DaysOverdue   { get; set; }
         public string?  Reason        { get; set; }
         public string   Status        { get; set; } = "pending";
         public decimal  Subtotal      { get; set; }
         public decimal  TotalGstAmount { get; set; }
         public decimal  GrandTotal    { get; set; }
+        public decimal  RefundedAmount { get; set; }
+        public decimal  OutstandingAmount { get; set; }
         public string?  CreditNoteNo  { get; set; }
         public string?  Remark        { get; set; }
         public List<PurchaseReturnItemDto> Items { get; set; } = new();
@@ -223,6 +279,50 @@ namespace store_app_apis.Modal
         public decimal OutstandingAmount { get; set; }
         public DateTime? DueDate         { get; set; }
         public string? Description       { get; set; }
+        public string? RelatedReference  { get; set; }
+        public string? PaymentMode       { get; set; }
+        public decimal RefundAmount      { get; set; }
+        public bool IsOverdue             { get; set; }
+        public int DaysOverdue            { get; set; }
+    }
+
+    public class PurchaseRegisterRowDto
+    {
+        public string PiNumber { get; set; } = null!;
+        public DateTime InvoiceDate { get; set; }
+        public string VendorName { get; set; } = null!;
+        public decimal Subtotal { get; set; }
+        public decimal TotalGstAmount { get; set; }
+        public decimal GrandTotal { get; set; }
+        public decimal PaidAmount { get; set; }
+        public decimal OutstandingAmount { get; set; }
+        public string Status { get; set; } = null!;
+    }
+
+    public class VendorOutstandingDto
+    {
+        public string VendorId { get; set; } = null!;
+        public string VendorName { get; set; } = null!;
+        public string? Gstin { get; set; }
+        public decimal TotalPurchased { get; set; }
+        public decimal TotalPaid { get; set; }
+        public decimal OutstandingAmount { get; set; }
+        public decimal OverdueAmount { get; set; }
+        public int OverdueInvoices { get; set; }
+        public DateTime? OldestDueDate { get; set; }
+    }
+
+    public class PurchaseStockSummaryDto
+    {
+        public string ProductId { get; set; } = null!;
+        public string? ProductName { get; set; }
+        public decimal StockQty { get; set; }
+        public decimal MinStockQty { get; set; }
+        public decimal ReorderLevel { get; set; }
+        public decimal? LastPurchaseRate { get; set; }
+        public DateTime? LastPurchaseDate { get; set; }
+        public bool IsBelowReorder { get; set; }
+        public bool IsOutOfStock { get; set; }
     }
 
     // ── Query params ──────────────────────────────────────────────────────────

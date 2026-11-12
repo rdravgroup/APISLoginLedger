@@ -66,12 +66,68 @@ namespace store_app_apis.Container
 
                 response.responseCode = 201;
                 response.Result = "pass";
+                response.Data = new
+                {
+                    uniqueKeyID = newCustomer.UniqueKeyID,
+                    name = newCustomer.Name,
+                    customer_company = newCustomer.customer_company,
+                    mobileNo = newCustomer.MobileNo,
+                    phone = newCustomer.Phone,
+                    email = newCustomer.Email,
+                    addressDetails = newCustomer.AddressDetails,
+                    companyId = newCustomer.CompanyId
+                };
             }
             catch (Exception ex)
             {
                 response.responseCode = 400;
                 response.ErrorMessage = ex.Message;
                 this.logger.LogError(ex.Message, ex);
+            }
+            return response;
+        }
+
+        public async Task<APIResponse> EnsureCashCustomer(string companyId)
+        {
+            var response = new APIResponse();
+            try
+            {
+                var normalizedCompanyId = companyId.Trim().ToUpperInvariant();
+                var cashCode = $"{normalizedCompanyId}-CASH";
+                var customer = await context.TblCustomers
+                    .FirstOrDefaultAsync(c => c.CompanyId == companyId && c.UniqueKeyID == cashCode);
+
+                if (customer == null)
+                {
+                    customer = new TblCustomer
+                    {
+                        UniqueKeyID = cashCode,
+                        Name = cashCode,
+                        customer_company = cashCode,
+                        CompanyId = companyId,
+                        IsActive = true,
+                        CreateDate = DateTime.UtcNow,
+                        UpdateDate = DateTime.UtcNow
+                    };
+                    await context.TblCustomers.AddAsync(customer);
+                    await context.SaveChangesAsync();
+                }
+
+                response.responseCode = 200;
+                response.Result = "pass";
+                response.Data = new
+                {
+                    uniqueKeyID = customer.UniqueKeyID,
+                    name = customer.Name,
+                    customer_company = customer.customer_company,
+                    companyId = customer.CompanyId
+                };
+            }
+            catch (Exception ex)
+            {
+                response.responseCode = 400;
+                response.ErrorMessage = ex.Message;
+                logger.LogError(ex, "Error ensuring CASH customer for company {CompanyId}", companyId);
             }
             return response;
         }

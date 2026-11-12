@@ -10,6 +10,7 @@ namespace store_app_apis.Service
         Task<CustomerDTO> GetByUniqueKeyID(string UKID, string? companyId, bool isSuperAdmin = false);
         Task<APIResponse> Remove(string UKID, string? companyId, bool isSuperAdmin = false);
         Task<APIResponse> Create(CustomerDTO data, string? companyId);
+        Task<APIResponse> EnsureCashCustomer(string companyId);
         Task<APIResponse> Update(CustomerDTO data, string UKID, string? companyId, bool isSuperAdmin = false);
     }
 }

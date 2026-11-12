@@ -13,13 +13,15 @@ namespace store_app_apis.Controllers
     {
         private readonly IUserService _userService;
         private readonly IRefreshHandler _refreshHandler;
+        private readonly ILoginLogService _loginLogService;
         private readonly IConfiguration _configuration;
         private readonly ILogger<GoogleAuthController> _logger;
 
-        public GoogleAuthController(IUserService userService, IRefreshHandler refreshHandler, IConfiguration configuration, ILogger<GoogleAuthController> logger)
+        public GoogleAuthController(IUserService userService, IRefreshHandler refreshHandler, ILoginLogService loginLogService, IConfiguration configuration, ILogger<GoogleAuthController> logger)
         {
             _userService = userService;
             _refreshHandler = refreshHandler;
+            _loginLogService = loginLogService;
             _configuration = configuration;
             _logger = logger;
         }
@@ -81,6 +83,18 @@ namespace store_app_apis.Controllers
                     // User exists - login
                     _logger.LogInformation("Existing user login: {Email}", payload.Email);
                     var tokenResponse = await _refreshHandler.GenerateJwtToken(existingUser);
+                    var ipAddress = LoginLogHelper.GetClientIpAddress(HttpContext);
+                    var userAgent = LoginLogHelper.GetUserAgent(HttpContext);
+                    await _loginLogService.LogLogin(
+                        userId: existingUser.Username ?? existingUser.Email,
+                        email: existingUser.Email,
+                        companyId: existingUser.CompanyId ?? string.Empty,
+                        userRole: existingUser.Role,
+                        authMethod: "Google",
+                        ipAddress: ipAddress,
+                        userAgent: userAgent,
+                        deviceInfo: LoginLogHelper.GetDeviceInfo(userAgent),
+                        remarks: "Successful Google login");
                     return Ok(tokenResponse);
                 }
                 else
@@ -109,6 +123,18 @@ namespace store_app_apis.Controllers
                         if (user != null)
                         {
                             var tokenResponse = await _refreshHandler.GenerateJwtToken(user);
+                            var ipAddress = LoginLogHelper.GetClientIpAddress(HttpContext);
+                            var userAgent = LoginLogHelper.GetUserAgent(HttpContext);
+                            await _loginLogService.LogLogin(
+                                userId: user.Username ?? user.Email,
+                                email: user.Email,
+                                companyId: user.CompanyId ?? string.Empty,
+                                userRole: user.Role,
+                                authMethod: "Google",
+                                ipAddress: ipAddress,
+                                userAgent: userAgent,
+                                deviceInfo: LoginLogHelper.GetDeviceInfo(userAgent),
+                                remarks: "Successful Google registration login");
                             return Ok(tokenResponse);
                         }
                     }

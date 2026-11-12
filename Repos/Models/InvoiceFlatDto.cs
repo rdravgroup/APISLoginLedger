@@ -36,6 +36,7 @@
         public string InvNum { get; set; }
         public string InvoiceNumber { get; set; }
         public DateTime? InvDate { get; set; }
+        public DateTime? CreateDate { get; set; }
         public string CoID { get; set; }
         public string CuID { get; set; }
         public string Dest { get; set; }

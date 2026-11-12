@@ -1,0 +1,64 @@
+@baseUrl = https://localhost:7000/api
+@jwtToken = YOUR_JWT_TOKEN_HERE
+@companyId = YOUR_COMPANY_ID
+@vendorId = YOUR_VENDOR_ID
+@invoiceNo = PI00000001
+@debitNoteNo = PR00000001
+
+### Read purchase cash/bank transactions for an account
+GET {{baseUrl}}/Purchase/cash-bank-ledger?companyId={{companyId}}&paymentMode=bank_transfer&bankName=Example%20Bank
+Authorization: Bearer {{jwtToken}}
+
+### List vendor refunds for the company
+GET {{baseUrl}}/Purchase/refunds?companyId={{companyId}}
+Authorization: Bearer {{jwtToken}}
+
+### Refund against an open purchase invoice
+POST {{baseUrl}}/Purchase/refunds
+Authorization: Bearer {{jwtToken}}
+Content-Type: application/json
+
+{
+  "companyId": "{{companyId}}",
+  "vendorId": "{{vendorId}}",
+  "refundType": "against_invoice",
+  "piNumber": "{{invoiceNo}}",
+  "refundDate": "2026-10-04",
+  "paymentMode": "bank_transfer",
+  "refundAmount": 100.00,
+  "bankRef": "UTR-EXAMPLE-001",
+  "bankName": "Example Bank",
+  "notes": "Vendor refund against invoice"
+}
+
+### Refund against an approved purchase debit note
+POST {{baseUrl}}/Purchase/refunds
+Authorization: Bearer {{jwtToken}}
+Content-Type: application/json
+
+{
+  "companyId": "{{companyId}}",
+  "vendorId": "{{vendorId}}",
+  "refundType": "against_debit_note",
+  "returnNo": "{{debitNoteNo}}",
+  "refundDate": "2026-10-04",
+  "paymentMode": "upi",
+  "refundAmount": 100.00,
+  "bankRef": "UPI-EXAMPLE-001",
+  "notes": "Vendor refund against debit note"
+}
+
+### Standalone vendor advance/general refund
+POST {{baseUrl}}/Purchase/refunds
+Authorization: Bearer {{jwtToken}}
+Content-Type: application/json
+
+{
+  "companyId": "{{companyId}}",
+  "vendorId": "{{vendorId}}",
+  "refundType": "advance",
+  "refundDate": "2026-10-04",
+  "paymentMode": "cash",
+  "refundAmount": 100.00,
+  "notes": "Standalone vendor refund"
+}

@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 
@@ -73,4 +73,19 @@ public partial class TblUser
 
     [Column("UpdatedAt")]
     public DateTime? UpdatedAt { get; set; }
+
+    [Column("must_change_password")]
+    public bool MustChangePassword { get; set; }
+    [Column("pin_hash")]
+    [StringLength(255)]
+    [Unicode(false)]
+    public string? PinHash { get; set; }
+
+    [Column("pin_salt")]
+    [StringLength(255)]
+    [Unicode(false)]
+    public string? PinSalt { get; set; }
+
+    [Column("pin_updated_at")]
+    public DateTime? PinUpdatedAt { get; set; }
 }

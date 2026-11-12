@@ -15,11 +15,13 @@ namespace store_app_apis.Service
     {
         private readonly StoreAppContext _db;
         private readonly ILogger<PurchaseService> _logger;
+        private readonly IHostEnvironment _hostEnvironment;
 
-        public PurchaseService(StoreAppContext db, ILogger<PurchaseService> logger)
+        public PurchaseService(StoreAppContext db, ILogger<PurchaseService> logger, IHostEnvironment hostEnvironment)
         {
             _db     = db;
             _logger = logger;
+            _hostEnvironment = hostEnvironment;
         }
 
         // ─────────────────────────────────────────────────────────────────────
@@ -59,7 +61,7 @@ namespace store_app_apis.Service
                     .GroupBy(l => l.VendorId, StringComparer.OrdinalIgnoreCase)
                     .ToDictionary(
                         g => g.Key,
-                        g => g.Sum(l => l.OutstandingAmount),
+                        g => g.Sum(l => l.CreditAmount - l.DebitAmount),
                         StringComparer.OrdinalIgnoreCase);
 
                 var result = vendors.Select(v => new VendorListDto
@@ -103,7 +105,7 @@ namespace store_app_apis.Service
                 var ledgerRows = await _db.TblPurchaseLedgers
                     .Where(l => l.CompanyId == companyId && l.VendorId == vendorId && l.IsActive)
                     .AsNoTracking().ToListAsync();
-                var outstanding = ledgerRows.Sum(l => l.OutstandingAmount);
+                var outstanding = ledgerRows.Sum(l => l.CreditAmount - l.DebitAmount);
                 var lastTx = ledgerRows.OrderByDescending(l => l.ReferenceDate)
                     .Select(l => (DateTime?)l.ReferenceDate).FirstOrDefault();
 
@@ -274,19 +276,39 @@ namespace store_app_apis.Service
                     .AsNoTracking()
                     .OrderByDescending(l => l.ReferenceDate)
                     .ToListAsync();
+                var refundNumbers = rows
+                    .Where(row => row.ReferenceType == "REFUND")
+                    .Select(row => row.ReferenceNumber)
+                    .Distinct()
+                    .ToList();
+                var refunds = await _db.TblPurchaseRefunds
+                    .Where(refund => refund.CompanyId == companyId && refundNumbers.Contains(refund.RefundNo))
+                    .AsNoTracking()
+                    .ToDictionaryAsync(refund => refund.RefundNo);
 
-                var dtos = rows.Select(l => new PurchaseLedgerDto
+                var dtos = rows.Select(l =>
                 {
-                    LedgerId          = l.LedgerId,
-                    VendorId          = l.VendorId,
-                    ReferenceType     = l.ReferenceType,
-                    ReferenceNumber   = l.ReferenceNumber,
-                    ReferenceDate     = l.ReferenceDate,
-                    DebitAmount       = l.DebitAmount,
-                    CreditAmount      = l.CreditAmount,
-                    OutstandingAmount = l.OutstandingAmount,
-                    DueDate           = l.DueDate,
-                    Description       = l.Description
+                    refunds.TryGetValue(l.ReferenceNumber, out var refund);
+                    return new PurchaseLedgerDto
+                    {
+                        LedgerId          = l.LedgerId,
+                        VendorId          = l.VendorId,
+                        ReferenceType     = l.ReferenceType,
+                        ReferenceNumber   = l.ReferenceNumber,
+                        ReferenceDate     = l.ReferenceDate,
+                        DebitAmount       = l.DebitAmount,
+                        CreditAmount      = l.CreditAmount,
+                        OutstandingAmount = l.OutstandingAmount,
+                        DueDate           = l.DueDate,
+                        Description       = l.Description,
+                        RelatedReference  = refund == null ? null : refund.PiNumber ?? refund.ReturnNo ?? "Advance / General",
+                        PaymentMode       = refund?.PaymentMode,
+                        RefundAmount      = refund?.RefundAmount ?? 0m,
+                        IsOverdue         = l.DueDate.HasValue && l.DueDate.Value.Date < DateTime.UtcNow.Date && l.OutstandingAmount > 0m,
+                        DaysOverdue       = l.DueDate.HasValue && l.DueDate.Value.Date < DateTime.UtcNow.Date && l.OutstandingAmount > 0m
+                            ? (DateTime.UtcNow.Date - l.DueDate.Value.Date).Days
+                            : 0
+                    };
                 }).ToList();
 
                 return new APIResponse { Result = "pass", Data = dtos };
@@ -603,13 +625,32 @@ namespace store_app_apis.Service
             using var tx = await _db.Database.BeginTransactionAsync();
             try
             {
+                if (dto == null)
+                    return new APIResponse { Result = "fail", ErrorMessage = "Purchase invoice is required." };
+                if (string.IsNullOrWhiteSpace(dto.CompanyId))
+                    return new APIResponse { Result = "fail", ErrorMessage = "Company is required." };
+                if (string.IsNullOrWhiteSpace(dto.VendorId))
+                    return new APIResponse { Result = "fail", ErrorMessage = "Vendor is required." };
+                if (dto.Items == null || dto.Items.Count == 0)
+                    return new APIResponse { Result = "fail", ErrorMessage = "At least one purchase item is required." };
+
+                var poNumber = string.IsNullOrWhiteSpace(dto.PoNumber) ? null : dto.PoNumber.Trim();
+                if (poNumber != null && !await _db.TblPurchaseOrders.AsNoTracking()
+                    .AnyAsync(order => order.PoNumber == poNumber && order.CompanyId == dto.CompanyId))
+                {
+                    return new APIResponse { Result = "fail", ErrorMessage = "Selected purchase order was not found for this company." };
+                }
+
                 var piNumber = await UniqueKeyGenerator.GenerateKeyAsync(_db, "PI");
+                while (await _db.TblPurchaseInvoices.AsNoTracking().AnyAsync(i => i.PiNumber == piNumber))
+                    piNumber = await UniqueKeyGenerator.GenerateKeyAsync(_db, "PI");
+
                 var entity = new TblPurchaseInvoice
                 {
                     PiNumber          = piNumber,
                     CompanyId         = dto.CompanyId,
                     VendorId          = dto.VendorId,
-                    PoNumber          = dto.PoNumber,
+                    PoNumber          = poNumber,
                     VendorInvoiceNo   = dto.VendorInvoiceNo,
                     InvoiceDate       = dto.InvoiceDate,
                     DueDate           = dto.DueDate,
@@ -664,8 +705,8 @@ namespace store_app_apis.Service
                         .FirstOrDefaultAsync(p => p.UniqueKeyID == item.ProductId && p.CompanyId == dto.CompanyId);
                     if (product != null)
                     {
-                        var before = product.StockQty;
-                        product.StockQty           += item.Quantity;
+                        var before = product.StockQty ?? 0m;
+                        product.StockQty           = before + item.Quantity;
                         product.LastPurchaseRate    = item.Rate;
                         product.LastPurchaseDate    = dto.InvoiceDate;
                         product.PurchaseRate        = item.Rate;
@@ -683,10 +724,10 @@ namespace store_app_apis.Service
                 }
 
                 // Mark PO as received if linked
-                if (!string.IsNullOrWhiteSpace(dto.PoNumber))
+                if (poNumber != null)
                 {
                     var po = await _db.TblPurchaseOrders.FirstOrDefaultAsync(
-                        o => o.PoNumber == dto.PoNumber && o.CompanyId == dto.CompanyId);
+                        o => o.PoNumber == poNumber && o.CompanyId == dto.CompanyId);
                     if (po != null) { po.Status = "received"; po.UpdateBy = createdBy; po.UpdateDate = DateTime.UtcNow; }
                 }
 
@@ -697,38 +738,158 @@ namespace store_app_apis.Service
             catch (Exception ex)
             {
                 await tx.RollbackAsync();
-                _logger.LogError($"[PURCHASE] CreatePurchaseInvoice error: {ex.Message}");
-                return new APIResponse { Result = "fail", ErrorMessage = ex.Message };
+                _logger.LogError(ex,
+                    "[PURCHASE] CreatePurchaseInvoice failed. Company={CompanyId}, Vendor={VendorId}, VendorInvoiceNo={VendorInvoiceNo}",
+                    dto?.CompanyId, dto?.VendorId, dto?.VendorInvoiceNo);
+                var errorMessage = _hostEnvironment.IsDevelopment()
+                    ? ex.GetBaseException().Message
+                    : "Purchase invoice could not be saved. Please contact support.";
+                return new APIResponse { Result = "fail", ErrorMessage = errorMessage };
             }
         }
 
         public async Task<APIResponse> UpdatePurchaseInvoice(PurchaseInvoiceDto dto, string updatedBy, string ip)
         {
+            using var tx = await _db.Database.BeginTransactionAsync();
             try
             {
+                if (dto == null || string.IsNullOrWhiteSpace(dto.PiNumber))
+                    return new APIResponse { Result = "fail", ErrorMessage = "Purchase invoice number is required." };
+                if (dto.Items == null || dto.Items.Count == 0)
+                    return new APIResponse { Result = "fail", ErrorMessage = "At least one purchase item is required." };
+
                 var entity = await _db.TblPurchaseInvoices
+                    .Include(i => i.Items)
                     .FirstOrDefaultAsync(i => i.PiNumber == dto.PiNumber && i.CompanyId == dto.CompanyId);
                 if (entity == null)
                     return new APIResponse { Result = "fail", ErrorMessage = "Invoice not found" };
                 if (entity.Status == "cancelled")
                     return new APIResponse { Result = "fail", ErrorMessage = "Cannot edit a cancelled invoice" };
 
+                var requestedPoNumber = string.IsNullOrWhiteSpace(dto.PoNumber) ? null : dto.PoNumber.Trim();
+                if (!string.Equals(entity.PoNumber, requestedPoNumber, StringComparison.OrdinalIgnoreCase))
+                    return new APIResponse { Result = "fail", ErrorMessage = "The linked purchase order cannot be changed while editing an invoice." };
+
+                var oldQuantities = entity.Items
+                    .GroupBy(item => item.ProductId)
+                    .ToDictionary(group => group.Key, group => group.Sum(item => item.Quantity), StringComparer.OrdinalIgnoreCase);
+                var newQuantities = dto.Items
+                    .GroupBy(item => item.ProductId)
+                    .ToDictionary(group => group.Key, group => group.Sum(item => item.Quantity), StringComparer.OrdinalIgnoreCase);
+                var allProductIds = oldQuantities.Keys.Union(newQuantities.Keys, StringComparer.OrdinalIgnoreCase).ToList();
+
+                foreach (var productId in allProductIds)
+                {
+                    var product = await _db.TblProducts.FirstOrDefaultAsync(p =>
+                        p.UniqueKeyID == productId && p.CompanyId == dto.CompanyId);
+                    if (product == null)
+                    {
+                        if (newQuantities.ContainsKey(productId))
+                            return new APIResponse { Result = "fail", ErrorMessage = $"Product '{productId}' was not found for this company." };
+                        continue;
+                    }
+
+                    var oldQuantity = oldQuantities.GetValueOrDefault(productId);
+                    var newQuantity = newQuantities.GetValueOrDefault(productId);
+                    var delta = newQuantity - oldQuantity;
+                    if (delta == 0m) continue;
+
+                    var stockBefore = product.StockQty ?? 0m;
+                    product.StockQty = stockBefore + delta;
+                    var currentLine = dto.Items.FirstOrDefault(item =>
+                        string.Equals(item.ProductId, productId, StringComparison.OrdinalIgnoreCase));
+                    var previousLine = entity.Items.FirstOrDefault(item =>
+                        string.Equals(item.ProductId, productId, StringComparison.OrdinalIgnoreCase));
+
+                    _db.TblStockMovements.Add(new TblStockMovement
+                    {
+                        CompanyId = dto.CompanyId,
+                        ProductId = productId,
+                        MovementType = delta > 0m ? "IN" : "OUT",
+                        ReferenceType = "PURCHASE_INVOICE_EDIT",
+                        ReferenceNo = entity.PiNumber,
+                        Quantity = Math.Abs(delta),
+                        Rate = currentLine?.Rate ?? previousLine?.Rate,
+                        StockBefore = stockBefore,
+                        StockAfter = product.StockQty,
+                        MovementDate = DateTime.UtcNow,
+                        CreateBy = updatedBy,
+                        CreateIp = ip
+                    });
+                }
+
+                entity.VendorId = dto.VendorId;
                 entity.VendorInvoiceNo = dto.VendorInvoiceNo;
                 entity.InvoiceDate     = dto.InvoiceDate;
                 entity.DueDate         = dto.DueDate;
+                entity.FreightCharges  = dto.FreightCharges;
+                entity.OtherCharges    = dto.OtherCharges;
+                entity.DiscountAmount  = dto.DiscountAmount;
+                entity.Subtotal        = dto.Subtotal;
+                entity.CgstAmount      = dto.CgstAmount;
+                entity.SgstAmount      = dto.SgstAmount;
+                entity.IgstAmount      = dto.IgstAmount;
+                entity.TotalGstAmount  = dto.TotalGstAmount;
+                entity.RoundOff        = dto.RoundOff;
+                entity.GrandTotal      = dto.GrandTotal;
+                entity.OutstandingAmount = Math.Max(0m, dto.GrandTotal - entity.PaidAmount);
+                entity.AmountInWords   = dto.AmountInWords;
                 entity.SupplyPlace     = dto.SupplyPlace;
                 entity.Remark          = dto.Remark;
+                entity.Status          = entity.OutstandingAmount <= 0m ? "paid" : entity.PaidAmount > 0m ? "partial" : "pending";
                 entity.UpdateBy        = updatedBy;
                 entity.UpdateDate      = DateTime.UtcNow;
                 entity.UpdateIp        = ip;
 
+                _db.TblPurchaseInvoiceItems.RemoveRange(entity.Items);
+                entity.Items = dto.Items.Select(item => new TblPurchaseInvoiceItem
+                {
+                    PiNumber = entity.PiNumber,
+                    ProductId = item.ProductId,
+                    ProductName = item.ProductName,
+                    HsnSac = item.HsnSac,
+                    Measurement = item.Measurement,
+                    Quantity = item.Quantity,
+                    Rate = item.Rate,
+                    DiscountPct = item.DiscountPct,
+                    DiscountAmt = item.DiscountAmt,
+                    TaxableAmount = item.TaxableAmount,
+                    CgstRate = item.CgstRate,
+                    SgstRate = item.SgstRate,
+                    IgstRate = item.IgstRate,
+                    CgstAmount = item.CgstAmount,
+                    SgstAmount = item.SgstAmount,
+                    IgstAmount = item.IgstAmount,
+                    TotalAmount = item.TotalAmount,
+                    Remark = item.Remark
+                }).ToList();
+
+                var ledger = await _db.TblPurchaseLedgers.FirstOrDefaultAsync(row =>
+                    row.CompanyId == entity.CompanyId
+                    && row.ReferenceType == "PURCHASE_INVOICE"
+                    && row.ReferenceNumber == entity.PiNumber
+                    && row.IsActive);
+                if (ledger != null)
+                {
+                    ledger.CreditAmount = dto.GrandTotal;
+                    ledger.OutstandingAmount = entity.OutstandingAmount;
+                    ledger.ReferenceDate = dto.InvoiceDate;
+                    ledger.DueDate = dto.DueDate;
+                    ledger.Description = $"Purchase Invoice {entity.PiNumber}";
+                }
+
                 await _db.SaveChangesAsync();
+                await tx.CommitAsync();
                 return new APIResponse { Result = "pass", ErrorMessage = "Purchase invoice updated" };
             }
             catch (Exception ex)
             {
-                _logger.LogError($"[PURCHASE] UpdatePurchaseInvoice error: {ex.Message}");
-                return new APIResponse { Result = "fail", ErrorMessage = ex.Message };
+                await tx.RollbackAsync();
+                _logger.LogError(ex, "[PURCHASE] UpdatePurchaseInvoice failed. PiNumber={PiNumber}, CompanyId={CompanyId}", dto?.PiNumber, dto?.CompanyId);
+                var errorMessage = _hostEnvironment.IsDevelopment()
+                    ? ex.GetBaseException().Message
+                    : "Purchase invoice could not be updated. Please contact support.";
+                return new APIResponse { Result = "fail", ErrorMessage = errorMessage };
             }
         }
 
@@ -745,13 +906,20 @@ namespace store_app_apis.Service
                     return new APIResponse { Result = "fail", ErrorMessage = "Already cancelled" };
 
                 entity.Status     = "cancelled";
+                entity.OutstandingAmount = 0m;
                 entity.UpdateBy   = updatedBy;
                 entity.UpdateDate = DateTime.UtcNow;
 
                 // Reverse ledger
                 var ledger = await _db.TblPurchaseLedgers
-                    .FirstOrDefaultAsync(l => l.ReferenceNumber == piNumber && l.CompanyId == companyId);
-                if (ledger != null) ledger.IsActive = false;
+                    .FirstOrDefaultAsync(l => l.ReferenceNumber == piNumber
+                        && l.CompanyId == companyId
+                        && l.ReferenceType == "PURCHASE_INVOICE");
+                if (ledger != null)
+                {
+                    ledger.IsActive = false;
+                    ledger.OutstandingAmount = 0m;
+                }
 
                 
                 // Reverse stock
@@ -807,30 +975,42 @@ namespace store_app_apis.Service
                 var q = _db.TblPurchasePayments.Where(p => p.CompanyId == companyId);
                 if (!string.IsNullOrWhiteSpace(vendorId)) q = q.Where(p => p.VendorId == vendorId);
                 var list = await q.AsNoTracking().OrderByDescending(p => p.PaymentDate).ToListAsync();
+                var allocationTotals = await _db.TblPurchasePaymentAllocations
+                    .Where(a => a.CompanyId == companyId)
+                    .GroupBy(a => a.PaymentId)
+                    .Select(g => new { PaymentId = g.Key, Amount = g.Sum(a => a.AllocatedAmount) })
+                    .ToDictionaryAsync(a => a.PaymentId, a => a.Amount);
 
                 var allVendors = await _db.TblVendors.Where(v => v.CompanyId == companyId)
                     .AsNoTracking().Select(v => new { v.VendorId, v.VendorName }).ToListAsync();
                 var vmap = allVendors.ToDictionary(v => v.VendorId, v => v.VendorName, StringComparer.OrdinalIgnoreCase);
 
-                var result = list.Select(p => new PurchasePaymentDto
+                var result = list.Select(p =>
                 {
-                    PaymentNo    = p.PaymentNo,
-                    CompanyId    = p.CompanyId,
-                    VendorId     = p.VendorId,
-                    VendorName   = vmap.TryGetValue(p.VendorId, out var vn) ? vn : p.VendorId,
-                    PiNumber     = p.PiNumber,
-                    PaymentDate  = p.PaymentDate,
-                    PaymentMode  = p.PaymentMode,
-                    PaymentType  = p.PaymentType,
-                    Amount       = p.Amount,
-                    BankRef      = p.BankRef,
-                    ChequeNo     = p.ChequeNo,
-                    ChequeDate   = p.ChequeDate,
-                    BankName     = p.BankName,
-                    TdsDeducted  = p.TdsDeducted,
-                    NetPaid      = p.NetPaid,
-                    Notes        = p.Notes,
-                    IsReconciled = p.IsReconciled
+                    var allocated = allocationTotals.TryGetValue(p.PaymentId, out var amount) ? amount : 0m;
+                    return new PurchasePaymentDto
+                    {
+                        PaymentId    = p.PaymentId,
+                        PaymentNo    = p.PaymentNo,
+                        CompanyId    = p.CompanyId,
+                        VendorId     = p.VendorId,
+                        VendorName   = vmap.TryGetValue(p.VendorId, out var vn) ? vn : p.VendorId,
+                        PiNumber     = p.PiNumber,
+                        PaymentDate  = p.PaymentDate,
+                        PaymentMode  = p.PaymentMode,
+                        PaymentType  = p.PaymentType,
+                        Amount       = p.Amount,
+                        BankRef      = p.BankRef,
+                        ChequeNo     = p.ChequeNo,
+                        ChequeDate   = p.ChequeDate,
+                        BankName     = p.BankName,
+                        TdsDeducted  = p.TdsDeducted,
+                        NetPaid      = p.NetPaid,
+                        AllocatedAmount = allocated,
+                        AvailableAmount = Math.Max(0m, p.NetPaid - allocated),
+                        Notes        = p.Notes,
+                        IsReconciled = p.IsReconciled
+                    };
                 }).ToList();
 
                 return new APIResponse { Result = "pass", Data = result };
@@ -842,11 +1022,96 @@ namespace store_app_apis.Service
             }
         }
 
+        public async Task<APIResponse> DeletePurchasePayment(long paymentId, string companyId)
+        {
+            await using var tx = await _db.Database.BeginTransactionAsync();
+            try
+            {
+                var payment = await _db.TblPurchasePayments
+                    .FirstOrDefaultAsync(p => p.PaymentId == paymentId && p.CompanyId == companyId);
+                if (payment == null)
+                {
+                    await tx.RollbackAsync();
+                    return new APIResponse { Result = "fail", ErrorMessage = "Payment not found" };
+                }
+
+                if (!string.IsNullOrWhiteSpace(payment.PiNumber))
+                {
+                    var invoice = await _db.TblPurchaseInvoices
+                        .FirstOrDefaultAsync(i => i.PiNumber == payment.PiNumber && i.CompanyId == companyId);
+                    if (invoice != null)
+                    {
+                        invoice.PaidAmount = Math.Max(0m, invoice.PaidAmount - payment.NetPaid);
+                        await RefreshPurchaseInvoicePaymentState(invoice, payment.CreateBy, payment.CreateIp);
+                    }
+                }
+
+                var allocations = await _db.TblPurchasePaymentAllocations
+                    .Where(a => a.CompanyId == companyId && a.PaymentId == paymentId)
+                    .ToListAsync();
+                foreach (var group in allocations.GroupBy(a => a.PiNumber, StringComparer.OrdinalIgnoreCase))
+                {
+                    var invoice = await _db.TblPurchaseInvoices
+                        .FirstOrDefaultAsync(i => i.CompanyId == companyId && i.PiNumber == group.Key);
+                    if (invoice == null) continue;
+                    invoice.PaidAmount = Math.Max(0m, invoice.PaidAmount - group.Sum(a => a.AllocatedAmount));
+                    await RefreshPurchaseInvoicePaymentState(invoice, payment.CreateBy, payment.CreateIp);
+                }
+                _db.TblPurchasePaymentAllocations.RemoveRange(allocations);
+
+                var ledgerEntries = await _db.TblPurchaseLedgers
+                    .Where(l => l.CompanyId == companyId
+                        && l.ReferenceType == "PAYMENT"
+                        && l.ReferenceNumber == payment.PaymentNo)
+                    .ToListAsync();
+                _db.TblPurchaseLedgers.RemoveRange(ledgerEntries);
+                var cashBankEntries = await _db.TblPurchaseCashBankLedgers
+                    .Where(entry => entry.CompanyId == companyId
+                        && entry.TransactionType == "PURCHASE_PAYMENT"
+                        && entry.ReferenceNumber == payment.PaymentNo)
+                    .ToListAsync();
+                _db.TblPurchaseCashBankLedgers.RemoveRange(cashBankEntries);
+                _db.TblPurchasePayments.Remove(payment);
+
+                await _db.SaveChangesAsync();
+                await tx.CommitAsync();
+                return new APIResponse { Result = "pass", ErrorMessage = "Payment deleted" };
+            }
+            catch (Exception ex)
+            {
+                await tx.RollbackAsync();
+                _logger.LogError($"[PURCHASE] DeletePurchasePayment error: {ex.Message}");
+                return new APIResponse { Result = "fail", ErrorMessage = ex.Message };
+            }
+        }
+
         public async Task<APIResponse> CreatePurchasePayment(PurchasePaymentDto dto, string createdBy, string ip)
         {
             using var tx = await _db.Database.BeginTransactionAsync();
             try
             {
+                if (dto.Amount <= 0m || dto.TdsDeducted < 0m || dto.TdsDeducted > dto.Amount)
+                    return new APIResponse { Result = "fail", ErrorMessage = "Payment amount must be positive and TDS cannot exceed the payment amount." };
+
+                var piNumber = string.IsNullOrWhiteSpace(dto.PiNumber) ? null : dto.PiNumber.Trim();
+                TblPurchaseInvoice? linkedInvoice = null;
+                if (piNumber != null)
+                {
+                    linkedInvoice = await _db.TblPurchaseInvoices
+                        .FirstOrDefaultAsync(i => i.PiNumber == piNumber
+                            && i.CompanyId == dto.CompanyId
+                            && i.VendorId == dto.VendorId);
+                    if (linkedInvoice == null)
+                    {
+                        await tx.RollbackAsync();
+                        return new APIResponse
+                        {
+                            Result = "fail",
+                            ErrorMessage = "The selected invoice does not belong to this vendor and company"
+                        };
+                    }
+                }
+
                 var payNo = await UniqueKeyGenerator.GenerateKeyAsync(_db, "PP");
                 var net   = dto.Amount - dto.TdsDeducted;
 
@@ -855,10 +1120,10 @@ namespace store_app_apis.Service
                     PaymentNo    = payNo,
                     CompanyId    = dto.CompanyId,
                     VendorId     = dto.VendorId,
-                    PiNumber     = dto.PiNumber,
+                    PiNumber     = piNumber,
                     PaymentDate  = dto.PaymentDate,
                     PaymentMode  = dto.PaymentMode,
-                    PaymentType  = dto.PaymentType,
+                    PaymentType  = piNumber == null ? "advance" : dto.PaymentType,
                     Amount       = dto.Amount,
                     BankRef      = dto.BankRef,
                     ChequeNo     = dto.ChequeNo,
@@ -883,19 +1148,29 @@ namespace store_app_apis.Service
                     IsActive = true, CreateBy = createdBy, CreateDate = DateTime.UtcNow, CreateIp = ip
                 });
 
-                // Update invoice outstanding if linked
-                if (!string.IsNullOrWhiteSpace(dto.PiNumber))
+                _db.TblPurchaseCashBankLedgers.Add(new TblPurchaseCashBankLedger
                 {
-                    var inv = await _db.TblPurchaseInvoices
-                        .FirstOrDefaultAsync(i => i.PiNumber == dto.PiNumber && i.CompanyId == dto.CompanyId);
-                    if (inv != null)
-                    {
-                        inv.PaidAmount        += net;
-                        inv.OutstandingAmount  = Math.Max(0, inv.GrandTotal - inv.PaidAmount);
-                        inv.Status             = inv.OutstandingAmount <= 0 ? "paid" : "partial";
-                        inv.UpdateBy           = createdBy;
-                        inv.UpdateDate         = DateTime.UtcNow;
-                    }
+                    CompanyId = dto.CompanyId,
+                    TransactionType = "PURCHASE_PAYMENT",
+                    ReferenceNumber = payNo,
+                    TransactionDate = dto.PaymentDate,
+                    PaymentMode = dto.PaymentMode,
+                    BankName = dto.BankName,
+                    AccountName = GetCashBankAccountName(dto.PaymentMode, dto.BankName),
+                    BankRef = dto.BankRef,
+                    DebitAmount = 0m,
+                    CreditAmount = net,
+                    Description = $"Purchase payment {payNo}",
+                    CreateBy = createdBy,
+                    CreateDate = DateTime.UtcNow,
+                    CreateIp = ip
+                });
+
+                // Update invoice outstanding if linked
+                if (linkedInvoice != null)
+                {
+                    linkedInvoice.PaidAmount += net;
+                    await RefreshPurchaseInvoicePaymentState(linkedInvoice, createdBy, ip);
                 }
 
                 await _db.SaveChangesAsync();
@@ -910,6 +1185,410 @@ namespace store_app_apis.Service
             }
         }
 
+        public async Task<APIResponse> GetPurchaseRefunds(string companyId, string? vendorId)
+        {
+            try
+            {
+                var query = _db.TblPurchaseRefunds.Where(refund => refund.CompanyId == companyId);
+                if (!string.IsNullOrWhiteSpace(vendorId))
+                    query = query.Where(refund => refund.VendorId == vendorId);
+
+                var refunds = await query.AsNoTracking()
+                    .OrderByDescending(refund => refund.RefundDate)
+                    .ThenByDescending(refund => refund.RefundId)
+                    .ToListAsync();
+                var vendorIds = refunds.Select(refund => refund.VendorId).Distinct().ToList();
+                var vendorNames = await _db.TblVendors
+                    .Where(vendor => vendor.CompanyId == companyId && vendorIds.Contains(vendor.VendorId))
+                    .AsNoTracking()
+                    .ToDictionaryAsync(vendor => vendor.VendorId, vendor => vendor.VendorName);
+
+                var result = refunds.Select(refund => new PurchaseRefundDto
+                {
+                    RefundId = refund.RefundId,
+                    RefundNo = refund.RefundNo,
+                    CompanyId = refund.CompanyId,
+                    VendorId = refund.VendorId,
+                    VendorName = vendorNames.TryGetValue(refund.VendorId, out var name) ? name : refund.VendorId,
+                    RefundType = refund.RefundType,
+                    PiNumber = refund.PiNumber,
+                    ReturnNo = refund.ReturnNo,
+                    RefundDate = refund.RefundDate,
+                    PaymentMode = refund.PaymentMode,
+                    RefundAmount = refund.RefundAmount,
+                    BankRef = refund.BankRef,
+                    ChequeNo = refund.ChequeNo,
+                    ChequeDate = refund.ChequeDate,
+                    BankName = refund.BankName,
+                    Notes = refund.Notes
+                }).ToList();
+
+                return new APIResponse { Result = "pass", Data = result };
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[PURCHASE] GetPurchaseRefunds failed for company {CompanyId}", companyId);
+                return new APIResponse { Result = "fail", ErrorMessage = ex.Message };
+            }
+        }
+
+        public async Task<APIResponse> GetPurchaseCashBankLedger(string companyId, string? paymentMode, string? bankName)
+        {
+            try
+            {
+                var query = _db.TblPurchaseCashBankLedgers
+                    .Where(entry => entry.CompanyId == companyId);
+                if (!string.IsNullOrWhiteSpace(paymentMode))
+                    query = query.Where(entry => entry.PaymentMode == paymentMode);
+                if (!string.IsNullOrWhiteSpace(bankName))
+                    query = query.Where(entry => entry.BankName == bankName);
+
+                var entries = await query.AsNoTracking()
+                    .OrderByDescending(entry => entry.TransactionDate)
+                    .ThenByDescending(entry => entry.LedgerId)
+                    .Select(entry => new PurchaseCashBankLedgerDto
+                    {
+                        LedgerId = entry.LedgerId,
+                        TransactionType = entry.TransactionType,
+                        ReferenceNumber = entry.ReferenceNumber,
+                        TransactionDate = entry.TransactionDate,
+                        PaymentMode = entry.PaymentMode,
+                        BankName = entry.BankName,
+                        AccountName = entry.AccountName,
+                        BankRef = entry.BankRef,
+                        DebitAmount = entry.DebitAmount,
+                        CreditAmount = entry.CreditAmount,
+                        Description = entry.Description
+                    })
+                    .ToListAsync();
+
+                return new APIResponse { Result = "pass", Data = entries };
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[PURCHASE] GetPurchaseCashBankLedger failed for company {CompanyId}", companyId);
+                return new APIResponse { Result = "fail", ErrorMessage = ex.Message };
+            }
+        }
+
+        private static string GetCashBankAccountName(string paymentMode, string? bankName)
+        {
+            if (string.Equals(paymentMode, "cash", StringComparison.OrdinalIgnoreCase))
+                return "Cash";
+            return string.IsNullOrWhiteSpace(bankName) ? paymentMode : bankName.Trim();
+        }
+
+        public async Task<APIResponse> CreatePurchaseRefund(PurchaseRefundDto dto, string createdBy, string ip)
+        {
+            await using var tx = await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+            try
+            {
+                if (dto == null || string.IsNullOrWhiteSpace(dto.CompanyId) || string.IsNullOrWhiteSpace(dto.VendorId))
+                    return new APIResponse { Result = "fail", ErrorMessage = "Company and vendor are required." };
+                if (dto.RefundDate == default)
+                    return new APIResponse { Result = "fail", ErrorMessage = "Refund date is required." };
+                if (dto.RefundAmount <= 0m)
+                    return new APIResponse { Result = "fail", ErrorMessage = "Refund amount must be greater than zero." };
+                if (dto.RefundAmount != decimal.Round(dto.RefundAmount, 2))
+                    return new APIResponse { Result = "fail", ErrorMessage = "Refund amount cannot have more than two decimal places." };
+                if (string.IsNullOrWhiteSpace(dto.PaymentMode))
+                    return new APIResponse { Result = "fail", ErrorMessage = "Refund mode is required." };
+                if (!await _db.TblVendors.AnyAsync(vendor =>
+                    vendor.CompanyId == dto.CompanyId && vendor.VendorId == dto.VendorId))
+                    return new APIResponse { Result = "fail", ErrorMessage = "The selected vendor was not found for this company." };
+
+                var refundType = (dto.RefundType ?? string.Empty).Trim().ToLowerInvariant();
+                if (refundType is not ("against_invoice" or "against_debit_note" or "advance"))
+                    return new APIResponse { Result = "fail", ErrorMessage = "Select a valid refund type." };
+
+                var piNumber = string.IsNullOrWhiteSpace(dto.PiNumber) ? null : dto.PiNumber.Trim();
+                var returnNo = string.IsNullOrWhiteSpace(dto.ReturnNo) ? null : dto.ReturnNo.Trim();
+                TblPurchaseInvoice? linkedInvoice = null;
+                TblPurchaseReturn? linkedReturn = null;
+
+                if (refundType == "against_invoice")
+                {
+                    if (piNumber == null || returnNo != null)
+                        return new APIResponse { Result = "fail", ErrorMessage = "Select exactly one purchase invoice for this refund." };
+                    linkedInvoice = await _db.TblPurchaseInvoices.FirstOrDefaultAsync(invoice =>
+                        invoice.CompanyId == dto.CompanyId
+                        && invoice.VendorId == dto.VendorId
+                        && invoice.PiNumber == piNumber);
+                    if (linkedInvoice == null || string.Equals(linkedInvoice.Status, "cancelled", StringComparison.OrdinalIgnoreCase))
+                        return new APIResponse { Result = "fail", ErrorMessage = "The selected purchase invoice is unavailable for this vendor." };
+                    if (dto.RefundAmount > linkedInvoice.OutstandingAmount)
+                        return new APIResponse
+                        {
+                            Result = "fail",
+                            ErrorMessage = $"Refund amount exceeds the invoice outstanding balance of {linkedInvoice.OutstandingAmount:N2}."
+                        };
+                }
+                else if (refundType == "against_debit_note")
+                {
+                    if (returnNo == null || piNumber != null)
+                        return new APIResponse { Result = "fail", ErrorMessage = "Select exactly one purchase debit note for this refund." };
+                    linkedReturn = await _db.TblPurchaseReturns.FirstOrDefaultAsync(purchaseReturn =>
+                        purchaseReturn.CompanyId == dto.CompanyId
+                        && purchaseReturn.VendorId == dto.VendorId
+                        && purchaseReturn.ReturnNo == returnNo
+                        && purchaseReturn.Status == "approved");
+                    if (linkedReturn == null)
+                        return new APIResponse { Result = "fail", ErrorMessage = "The selected approved debit note is unavailable for this vendor." };
+                    var alreadyRefunded = await _db.TblPurchaseRefunds
+                        .Where(refund => refund.CompanyId == dto.CompanyId && refund.ReturnNo == returnNo)
+                        .SumAsync(refund => (decimal?)refund.RefundAmount) ?? 0m;
+                    var refundableAmount = Math.Max(0m, linkedReturn.GrandTotal - alreadyRefunded);
+                    if (dto.RefundAmount > refundableAmount)
+                        return new APIResponse
+                        {
+                            Result = "fail",
+                            ErrorMessage = $"Refund amount exceeds the debit note's remaining balance of {refundableAmount:N2}."
+                        };
+                }
+                else if (piNumber != null || returnNo != null)
+                {
+                    return new APIResponse { Result = "fail", ErrorMessage = "Advance refunds cannot reference an invoice or debit note." };
+                }
+
+                var refundNo = await UniqueKeyGenerator.GenerateKeyAsync(_db, "PRF");
+                while (await _db.TblPurchaseRefunds.AsNoTracking().AnyAsync(refund => refund.RefundNo == refundNo))
+                    refundNo = await UniqueKeyGenerator.GenerateKeyAsync(_db, "PRF");
+
+                var refund = new TblPurchaseRefund
+                {
+                    RefundNo = refundNo,
+                    CompanyId = dto.CompanyId,
+                    VendorId = dto.VendorId,
+                    RefundType = refundType,
+                    PiNumber = piNumber,
+                    ReturnNo = returnNo,
+                    RefundDate = dto.RefundDate,
+                    PaymentMode = dto.PaymentMode.Trim(),
+                    RefundAmount = dto.RefundAmount,
+                    BankRef = dto.BankRef,
+                    ChequeNo = dto.ChequeNo,
+                    ChequeDate = dto.ChequeDate,
+                    BankName = dto.BankName,
+                    Notes = dto.Notes,
+                    CreateBy = createdBy,
+                    CreateDate = DateTime.UtcNow,
+                    CreateIp = ip
+                };
+                _db.TblPurchaseRefunds.Add(refund);
+
+                _db.TblPurchaseCashBankLedgers.Add(new TblPurchaseCashBankLedger
+                {
+                    CompanyId = dto.CompanyId,
+                    TransactionType = "PURCHASE_REFUND",
+                    ReferenceNumber = refundNo,
+                    TransactionDate = dto.RefundDate,
+                    PaymentMode = dto.PaymentMode.Trim(),
+                    BankName = dto.BankName,
+                    AccountName = GetCashBankAccountName(dto.PaymentMode, dto.BankName),
+                    BankRef = dto.BankRef,
+                    DebitAmount = dto.RefundAmount,
+                    CreditAmount = 0m,
+                    Description = $"Vendor refund {refundNo}",
+                    CreateBy = createdBy,
+                    CreateDate = DateTime.UtcNow,
+                    CreateIp = ip
+                });
+
+                _db.TblPurchaseLedgers.Add(new TblPurchaseLedger
+                {
+                    CompanyId = dto.CompanyId,
+                    VendorId = dto.VendorId,
+                    ReferenceType = "REFUND",
+                    ReferenceNumber = refundNo,
+                    ReferenceDate = dto.RefundDate,
+                    DebitAmount = dto.RefundAmount,
+                    CreditAmount = 0m,
+                    OutstandingAmount = -dto.RefundAmount,
+                    Description = linkedInvoice != null
+                        ? $"Vendor refund {refundNo} against invoice {linkedInvoice.PiNumber} via {dto.PaymentMode}"
+                        : linkedReturn != null
+                            ? $"Vendor refund {refundNo} against debit note {linkedReturn.ReturnNo} via {dto.PaymentMode}"
+                            : $"Vendor advance refund {refundNo} via {dto.PaymentMode}",
+                    IsActive = true,
+                    CreateBy = createdBy,
+                    CreateDate = DateTime.UtcNow,
+                    CreateIp = ip
+                });
+
+                if (linkedInvoice != null)
+                {
+                    linkedInvoice.PaidAmount += dto.RefundAmount;
+                    await RefreshPurchaseInvoicePaymentState(linkedInvoice, createdBy, ip);
+                }
+
+                await _db.SaveChangesAsync();
+                await tx.CommitAsync();
+                return new APIResponse
+                {
+                    Result = "pass",
+                    Data = new { refundId = refund.RefundId, refundNo, invoiceOutstandingAmount = linkedInvoice?.OutstandingAmount },
+                    ErrorMessage = "Vendor refund recorded"
+                };
+            }
+            catch (Exception ex)
+            {
+                await tx.RollbackAsync();
+                _logger.LogError(ex, "[PURCHASE] CreatePurchaseRefund failed for company {CompanyId}, vendor {VendorId}", dto?.CompanyId, dto?.VendorId);
+                return new APIResponse { Result = "fail", ErrorMessage = ex.Message };
+            }
+        }
+
+        public async Task<APIResponse> AllocateAdvancePayment(
+            long paymentId,
+            string companyId,
+            PurchasePaymentAllocationRequest request,
+            string createdBy,
+            string ip)
+        {
+            await using var tx = await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+            try
+            {
+                if (request?.Allocations == null || request.Allocations.Count == 0)
+                    return new APIResponse { Result = "fail", ErrorMessage = "Select at least one invoice and enter an amount" };
+
+                var payment = await _db.TblPurchasePayments
+                    .FirstOrDefaultAsync(p => p.PaymentId == paymentId && p.CompanyId == companyId);
+                if (payment == null)
+                    return new APIResponse { Result = "fail", ErrorMessage = "Advance payment not found" };
+                if (!string.IsNullOrWhiteSpace(payment.PiNumber)
+                    || !string.Equals(payment.PaymentType, "advance", StringComparison.OrdinalIgnoreCase))
+                    return new APIResponse { Result = "fail", ErrorMessage = "Only unlinked advance payments can be allocated" };
+
+                if (request.Allocations.Any(a => string.IsNullOrWhiteSpace(a.PiNumber)
+                    || a.Amount <= 0m
+                    || a.Amount != decimal.Round(a.Amount, 2)))
+                    return new APIResponse { Result = "fail", ErrorMessage = "Each allocation must have an invoice and a positive amount with at most two decimal places" };
+
+                var allocations = request.Allocations
+                    .Select(a => new PurchasePaymentAllocationItemDto { PiNumber = a.PiNumber.Trim(), Amount = a.Amount })
+                    .ToList();
+                if (allocations.Select(a => a.PiNumber).Distinct(StringComparer.OrdinalIgnoreCase).Count() != allocations.Count)
+                    return new APIResponse { Result = "fail", ErrorMessage = "An invoice can only be selected once per allocation" };
+
+                var existingAllocations = await _db.TblPurchasePaymentAllocations
+                    .Where(a => a.CompanyId == companyId && a.PaymentId == paymentId)
+                    .ToListAsync();
+                var previouslyAllocated = existingAllocations.Sum(a => a.AllocatedAmount);
+                var available = Math.Max(0m, payment.NetPaid - previouslyAllocated);
+                var requestedTotal = allocations.Sum(a => a.Amount);
+                if (requestedTotal > available)
+                    return new APIResponse { Result = "fail", ErrorMessage = $"Allocation exceeds the available advance of {available:N2}" };
+
+                var invoices = await _db.TblPurchaseInvoices
+                    .Where(i => i.CompanyId == companyId
+                        && i.VendorId == payment.VendorId
+                        && (i.Status == "pending" || i.Status == "partial"))
+                    .ToListAsync();
+                var invoiceMap = invoices.ToDictionary(i => i.PiNumber, StringComparer.OrdinalIgnoreCase);
+
+                foreach (var allocation in allocations)
+                {
+                    if (!invoiceMap.TryGetValue(allocation.PiNumber, out var invoice))
+                        return new APIResponse
+                        {
+                            Result = "fail",
+                            ErrorMessage = $"Invoice {allocation.PiNumber} is not an open invoice for this vendor"
+                        };
+                    if (invoice.OutstandingAmount <= 0m || allocation.Amount > invoice.OutstandingAmount)
+                        return new APIResponse
+                        {
+                            Result = "fail",
+                            ErrorMessage = $"Allocation for {allocation.PiNumber} exceeds its outstanding balance of {invoice.OutstandingAmount:N2}"
+                        };
+                }
+
+                foreach (var allocation in allocations)
+                {
+                    var invoice = invoiceMap[allocation.PiNumber];
+                    invoice.PaidAmount += allocation.Amount;
+                    await RefreshPurchaseInvoicePaymentState(invoice, createdBy, ip);
+                    var existingAllocation = existingAllocations.FirstOrDefault(a =>
+                        string.Equals(a.PiNumber, invoice.PiNumber, StringComparison.OrdinalIgnoreCase));
+                    if (existingAllocation != null)
+                    {
+                        existingAllocation.AllocatedAmount += allocation.Amount;
+                    }
+                    else
+                    {
+                        _db.TblPurchasePaymentAllocations.Add(new TblPurchasePaymentAllocation
+                        {
+                            CompanyId = companyId,
+                            PaymentId = payment.PaymentId,
+                            PaymentNo = payment.PaymentNo,
+                            VendorId = payment.VendorId,
+                            PiNumber = invoice.PiNumber,
+                            AllocatedAmount = allocation.Amount,
+                            CreateDate = DateTime.UtcNow,
+                            CreateBy = createdBy,
+                            CreateIp = ip
+                        });
+                    }
+                }
+
+                await _db.SaveChangesAsync();
+                await tx.CommitAsync();
+                return new APIResponse
+                {
+                    Result = "pass",
+                    Data = new
+                    {
+                        allocatedAmount = requestedTotal,
+                        availableAmount = available - requestedTotal
+                    },
+                    ErrorMessage = "Advance allocated to invoices"
+                };
+            }
+            catch (Exception ex)
+            {
+                await tx.RollbackAsync();
+                _logger.LogError(ex, "[PURCHASE] AllocateAdvancePayment failed. PaymentId={PaymentId}, CompanyId={CompanyId}", paymentId, companyId);
+                return new APIResponse { Result = "fail", ErrorMessage = "Advance allocation failed" };
+            }
+        }
+
+        private async Task RefreshPurchaseInvoicePaymentState(TblPurchaseInvoice invoice, string? updatedBy, string? ip)
+        {
+            invoice.OutstandingAmount = Math.Max(0m, invoice.GrandTotal - invoice.PaidAmount);
+            invoice.Status = invoice.OutstandingAmount <= 0m ? "paid"
+                : invoice.PaidAmount > 0m ? "partial" : "pending";
+            invoice.UpdateBy = updatedBy;
+            invoice.UpdateDate = DateTime.UtcNow;
+            invoice.UpdateIp = ip;
+
+            var invoiceLedger = await _db.TblPurchaseLedgers.FirstOrDefaultAsync(l =>
+                l.CompanyId == invoice.CompanyId
+                && l.ReferenceType == "PURCHASE_INVOICE"
+                && l.ReferenceNumber == invoice.PiNumber
+                && l.IsActive);
+            if (invoiceLedger != null)
+                invoiceLedger.OutstandingAmount = invoice.OutstandingAmount;
+
+
+            // Canceled return reversals represent the current balance adjustment. Keep them
+            // synchronized when a later payment changes the invoice balance.
+            var canceledReturnNos = await _db.TblPurchaseReturns
+                .Where(row => row.CompanyId == invoice.CompanyId
+                    && row.PiNumber == invoice.PiNumber
+                    && row.Status == "cancelled")
+                .Select(row => row.ReturnNo)
+                .ToListAsync();
+            if (canceledReturnNos.Count > 0)
+            {
+                var returnReversals = await _db.TblPurchaseLedgers
+                    .Where(row => row.CompanyId == invoice.CompanyId
+                        && row.ReferenceType == "RETURN_REVERSAL"
+                        && canceledReturnNos.Contains(row.ReferenceNumber)
+                        && row.IsActive)
+                    .ToListAsync();
+                foreach (var reversal in returnReversals)
+                    reversal.OutstandingAmount = invoice.OutstandingAmount;
+            }        }
+
         // ─────────────────────────────────────────────────────────────────────
         // PURCHASE RETURN
         // ─────────────────────────────────────────────────────────────────────
@@ -920,25 +1599,73 @@ namespace store_app_apis.Service
                 var q = _db.TblPurchaseReturns.Where(r => r.CompanyId == companyId);
                 if (!string.IsNullOrWhiteSpace(vendorId)) q = q.Where(r => r.VendorId == vendorId);
                 var list = await q.AsNoTracking().OrderByDescending(r => r.ReturnDate).ToListAsync();
+                var returnNos = list.Select(r => r.ReturnNo).ToList();
+                var items = await _db.TblPurchaseReturnItems
+                    .Where(item => returnNos.Contains(item.ReturnNo))
+                    .AsNoTracking()
+                    .ToListAsync();
+                var vendors = await _db.TblVendors
+                    .Where(vendor => vendor.CompanyId == companyId)
+                    .AsNoTracking()
+                    .ToDictionaryAsync(vendor => vendor.VendorId, vendor => vendor.VendorName);
+                var invoiceNumbers = list.Where(row => row.PiNumber != null)
+                    .Select(row => row.PiNumber!)
+                    .Distinct()
+                    .ToList();
+                var refundedTotals = await _db.TblPurchaseRefunds
+                    .Where(refund => refund.CompanyId == companyId && refund.ReturnNo != null
+                        && returnNos.Contains(refund.ReturnNo))
+                    .AsNoTracking()
+                    .GroupBy(refund => refund.ReturnNo!)
+                    .Select(group => new { ReturnNo = group.Key, Amount = group.Sum(refund => refund.RefundAmount) })
+                    .ToDictionaryAsync(group => group.ReturnNo, group => group.Amount);
+                var invoices = await _db.TblPurchaseInvoices
+                    .Where(invoice => invoice.CompanyId == companyId && invoiceNumbers.Contains(invoice.PiNumber))
+                    .AsNoTracking()
+                    .ToDictionaryAsync(invoice => invoice.PiNumber);
+                var today = DateTime.UtcNow.Date;
 
-                var allVendors = await _db.TblVendors.Where(v => v.CompanyId == companyId)
-                    .AsNoTracking().Select(v => new { v.VendorId, v.VendorName }).ToListAsync();
-                var vmap = allVendors.ToDictionary(v => v.VendorId, v => v.VendorName, StringComparer.OrdinalIgnoreCase);
-
-                var result = list.Select(r => new PurchaseReturnDto
+                var result = list.Select(row =>
                 {
-                    ReturnNo       = r.ReturnNo,
-                    CompanyId      = r.CompanyId,
-                    VendorId       = r.VendorId,
-                    PiNumber       = r.PiNumber,
-                    ReturnDate     = r.ReturnDate,
-                    Reason         = r.Reason,
-                    Status         = r.Status,
-                    Subtotal       = r.Subtotal,
-                    TotalGstAmount = r.TotalGstAmount,
-                    GrandTotal     = r.GrandTotal,
-                    CreditNoteNo   = r.CreditNoteNo,
-                    Remark         = r.Remark
+                    invoices.TryGetValue(row.PiNumber ?? string.Empty, out var invoice);
+                    refundedTotals.TryGetValue(row.ReturnNo, out var refundedAmount);
+                    var isActiveReturn = string.Equals(row.Status, "pending", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(row.Status, "approved", StringComparison.OrdinalIgnoreCase);
+                    var isOverdue = isActiveReturn && invoice != null
+                        && invoice.DueDate.Date < today && invoice.OutstandingAmount > 0m;
+                    return new PurchaseReturnDto
+                    {
+                        ReturnNo = row.ReturnNo,
+                        CompanyId = row.CompanyId,
+                        VendorId = row.VendorId,
+                        VendorName = vendors.TryGetValue(row.VendorId, out var vendorName) ? vendorName : row.VendorId,
+                        PiNumber = row.PiNumber,
+                        ReturnDate = row.ReturnDate,
+                        DueDate = invoice?.DueDate,
+                        IsOverdue = isOverdue,
+                        DaysOverdue = isOverdue ? (today - invoice!.DueDate.Date).Days : 0,
+                        Reason = row.Reason,
+                        Status = row.Status,
+                        Subtotal = row.Subtotal,
+                        TotalGstAmount = row.TotalGstAmount,
+                        GrandTotal = row.GrandTotal,
+                        RefundedAmount = refundedAmount,
+                        OutstandingAmount = Math.Max(0m, row.GrandTotal - refundedAmount),
+                        CreditNoteNo = row.CreditNoteNo,
+                        Remark = row.Remark,
+                        Items = items.Where(item => item.ReturnNo == row.ReturnNo)
+                            .Select(item => new PurchaseReturnItemDto
+                            {
+                                ProductId = item.ProductId,
+                                ProductName = item.ProductName,
+                                Quantity = item.Quantity,
+                                Rate = item.Rate,
+                                TaxableAmount = item.TaxableAmount,
+                                GstRate = item.GstRate,
+                                GstAmount = item.GstAmount,
+                                TotalAmount = item.TotalAmount
+                            }).ToList()
+                    };
                 }).ToList();
 
                 return new APIResponse { Result = "pass", Data = result };
@@ -952,99 +1679,123 @@ namespace store_app_apis.Service
 
         public async Task<APIResponse> CreatePurchaseReturn(PurchaseReturnDto dto, string createdBy, string ip)
         {
-            using var tx = await _db.Database.BeginTransactionAsync();
+            using var tx = await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
             try
             {
+                if (dto == null || string.IsNullOrWhiteSpace(dto.CompanyId)
+                    || string.IsNullOrWhiteSpace(dto.VendorId)
+                    || string.IsNullOrWhiteSpace(dto.PiNumber))
+                    return new APIResponse { Result = "fail", ErrorMessage = "Company, vendor, and invoice are required." };
+                if (string.IsNullOrWhiteSpace(dto.Reason) || dto.Reason.Trim().Length > 500)
+                    return new APIResponse { Result = "fail", ErrorMessage = "A return reason of at most 500 characters is required." };
+                if (dto.ReturnDate == default || dto.ReturnDate.Date > DateTime.UtcNow.Date)
+                    return new APIResponse { Result = "fail", ErrorMessage = "Return date must be valid and cannot be in the future." };
+                if (dto.Items == null || dto.Items.Count == 0)
+                    return new APIResponse { Result = "fail", ErrorMessage = "Select at least one invoice item to return." };
+
+                var vendor = await _db.TblVendors.AsNoTracking()
+                    .FirstOrDefaultAsync(row => row.CompanyId == dto.CompanyId && row.VendorId == dto.VendorId);
+                if (vendor == null)
+                    return new APIResponse { Result = "fail", ErrorMessage = "Selected vendor was not found for this company." };
+
+                var invoice = await _db.TblPurchaseInvoices
+                    .Include(row => row.Items)
+                    .FirstOrDefaultAsync(row => row.CompanyId == dto.CompanyId
+                        && row.PiNumber == dto.PiNumber && row.VendorId == dto.VendorId);
+                if (invoice == null || string.Equals(invoice.Status, "cancelled", StringComparison.OrdinalIgnoreCase))
+                    return new APIResponse { Result = "fail", ErrorMessage = "Selected invoice was not found or has been cancelled." };
+
+                var requestedQuantities = dto.Items
+                    .GroupBy(item => item.ProductId?.Trim() ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(group => group.Key, group => group.Sum(item => item.Quantity), StringComparer.OrdinalIgnoreCase);
+                if (requestedQuantities.Any(item => string.IsNullOrWhiteSpace(item.Key) || item.Value <= 0m))
+                    return new APIResponse { Result = "fail", ErrorMessage = "Return quantities must be greater than zero." };
+
+                var invoiceLines = invoice.Items
+                    .GroupBy(item => item.ProductId, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(group => group.Key, group => new
+                    {
+                        Quantity = group.Sum(item => item.Quantity),
+                        Taxable = group.Sum(item => item.TaxableAmount),
+                        Gst = group.Sum(item => item.CgstAmount + item.SgstAmount + item.IgstAmount),
+                        Name = group.Select(item => item.ProductName).FirstOrDefault(name => !string.IsNullOrWhiteSpace(name))
+                    }, StringComparer.OrdinalIgnoreCase);
+
+                var activeReturnNos = await _db.TblPurchaseReturns
+                    .Where(row => row.CompanyId == dto.CompanyId && row.PiNumber == dto.PiNumber
+                        && (row.Status == "pending" || row.Status == "approved"))
+                    .Select(row => row.ReturnNo)
+                    .ToListAsync();
+                var reservedQuantities = await _db.TblPurchaseReturnItems
+                    .Where(item => activeReturnNos.Contains(item.ReturnNo))
+                    .GroupBy(item => item.ProductId)
+                    .Select(group => new { ProductId = group.Key, Quantity = group.Sum(item => item.Quantity) })
+                    .ToDictionaryAsync(row => row.ProductId, row => row.Quantity);
+
+                var returnItems = new List<TblPurchaseReturnItem>();
+                foreach (var requested in requestedQuantities)
+                {
+                    if (!invoiceLines.TryGetValue(requested.Key, out var invoiceLine))
+                        return new APIResponse { Result = "fail", ErrorMessage = $"Product {requested.Key} is not on the selected invoice." };
+
+                    var alreadyReserved = reservedQuantities.TryGetValue(requested.Key, out var reserved) ? reserved : 0m;
+                    var availableQuantity = invoiceLine.Quantity - alreadyReserved;
+                    if (requested.Value > availableQuantity)
+                        return new APIResponse
+                        {
+                            Result = "fail",
+                            ErrorMessage = $"Return quantity for {invoiceLine.Name ?? requested.Key} exceeds the remaining invoice quantity ({availableQuantity:0.###})."
+                        };
+
+                    var taxablePerUnit = invoiceLine.Quantity > 0m ? invoiceLine.Taxable / invoiceLine.Quantity : 0m;
+                    var rate = decimal.Round(taxablePerUnit, 4, MidpointRounding.AwayFromZero);
+                    var taxableAmount = decimal.Round(rate * requested.Value, 2, MidpointRounding.AwayFromZero);
+                    var gstRate = invoiceLine.Taxable > 0m
+                        ? decimal.Round(invoiceLine.Gst / invoiceLine.Taxable * 100m, 2, MidpointRounding.AwayFromZero)
+                        : 0m;
+                    var gstAmount = decimal.Round(taxableAmount * gstRate / 100m, 2, MidpointRounding.AwayFromZero);
+                    var totalAmount = taxableAmount + gstAmount;
+                    returnItems.Add(new TblPurchaseReturnItem
+                    {
+                        ProductId = requested.Key,
+                        ProductName = invoiceLine.Name,
+                        Quantity = requested.Value,
+                        Rate = rate,
+                        TaxableAmount = taxableAmount,
+                        GstRate = gstRate,
+                        GstAmount = gstAmount,
+                        TotalAmount = totalAmount
+                    });
+                }
+
                 var returnNo = await UniqueKeyGenerator.GenerateKeyAsync(_db, "PR");
+                while (await _db.TblPurchaseReturns.AsNoTracking().AnyAsync(row => row.ReturnNo == returnNo))
+                    returnNo = await UniqueKeyGenerator.GenerateKeyAsync(_db, "PR");
+                var subtotal = returnItems.Sum(item => item.TaxableAmount);
+                var totalGst = returnItems.Sum(item => item.GstAmount);
+                var grandTotal = subtotal + totalGst;
                 var entity = new TblPurchaseReturn
                 {
                     ReturnNo       = returnNo,
-                    CompanyId      = dto.CompanyId,
-                    VendorId       = dto.VendorId,
-                    PiNumber       = dto.PiNumber,
-                    ReturnDate     = dto.ReturnDate,
-                    Reason         = dto.Reason,
+                    CompanyId      = invoice.CompanyId,
+                    VendorId       = invoice.VendorId,
+                    PiNumber       = invoice.PiNumber,
+                    ReturnDate     = dto.ReturnDate.Date,
+                    Reason         = dto.Reason.Trim(),
                     Status         = "pending",
-                    Subtotal       = dto.Subtotal,
-                    TotalGstAmount = dto.TotalGstAmount,
-                    GrandTotal     = dto.GrandTotal,
-                    Remark         = dto.Remark,
+                    Subtotal       = subtotal,
+                    TotalGstAmount = totalGst,
+                    GrandTotal     = grandTotal,
+                    Remark         = string.IsNullOrWhiteSpace(dto.Remark) ? null : dto.Remark.Trim(),
                     CreateBy       = createdBy,
                     CreateDate     = DateTime.UtcNow,
                     CreateIp       = ip
                 };
 
-                entity.Items = dto.Items.Select(i => new TblPurchaseReturnItem
-                {
-                    ReturnNo = returnNo, ProductId = i.ProductId, ProductName = i.ProductName,
-                    Quantity = i.Quantity, Rate = i.Rate, TaxableAmount = i.TaxableAmount,
-                    GstRate = i.GstRate, GstAmount = i.GstAmount, TotalAmount = i.TotalAmount
-                }).ToList();
+                entity.Items = returnItems;
+                foreach (var item in entity.Items) item.ReturnNo = returnNo;
 
                 _db.TblPurchaseReturns.Add(entity);
-
-                // Ledger entry
-                _db.TblPurchaseLedgers.Add(new TblPurchaseLedger
-                {
-                    CompanyId = dto.CompanyId, VendorId = dto.VendorId,
-                    ReferenceType = "RETURN", ReferenceNumber = returnNo,
-                    ReferenceDate = dto.ReturnDate, DebitAmount = dto.GrandTotal, CreditAmount = 0m,
-                    OutstandingAmount = -dto.GrandTotal, Description = $"Purchase Return {returnNo}",
-                    IsActive = true, CreateBy = createdBy, CreateDate = DateTime.UtcNow
-                });
-
-                // Reverse stock
-                //foreach (var item in dto.Items)
-                //{
-                //    var product = await _db.TblProducts
-                //        .FirstOrDefaultAsync(p => p.UniqueKeyID == item.ProductId && p.CompanyId == dto.CompanyId);
-                //    if (product != null)
-                //    {
-                //        var before = product.StockQty;
-                //        product.StockQty = Math.Max(0, product.StockQty-item.Quantity);
-                //        _db.TblStockMovements.Add(new TblStockMovement
-                //        {
-                //            CompanyId = dto.CompanyId, ProductId = item.ProductId,
-                //            MovementType = "OUT", ReferenceType = "PURCHASE_RETURN",
-                //            ReferenceNo = returnNo, Quantity = item.Quantity,
-                //            StockBefore = before, StockAfter = product.StockQty,
-                //            MovementDate = DateTime.UtcNow, CreateBy = createdBy, CreateIp = ip
-                //        });
-                //    }
-                //}
-
-                foreach (var item in dto.Items)
-                {
-                    var product = await _db.TblProducts
-                        .FirstOrDefaultAsync(p => p.UniqueKeyID == item.ProductId && p.CompanyId == dto.CompanyId);
-
-                    if (product != null)
-                    {
-                        // Handle nullable decimal safely
-                        var before = product.StockQty ?? 0m;
-
-                        // Ensure stock never goes negative
-                        product.StockQty = Math.Max(0m, before - item.Quantity);
-
-                        _db.TblStockMovements.Add(new TblStockMovement
-                        {
-                            CompanyId = dto.CompanyId,
-                            ProductId = item.ProductId,
-                            MovementType = "OUT",
-                            ReferenceType = "PURCHASE_RETURN",
-                            ReferenceNo = returnNo,
-                            Quantity = item.Quantity,
-                            StockBefore = before,
-                            StockAfter = product.StockQty,
-                            MovementDate = DateTime.UtcNow,
-                            CreateBy = createdBy,
-                            CreateIp = ip
-                        });
-                    }
-                }
-
-
-
                 await _db.SaveChangesAsync();
                 await tx.CommitAsync();
                 return new APIResponse { Result = "pass", Data = new { returnNo }, ErrorMessage = "Purchase return created" };
@@ -1053,6 +1804,462 @@ namespace store_app_apis.Service
             {
                 await tx.RollbackAsync();
                 _logger.LogError($"[PURCHASE] CreatePurchaseReturn error: {ex.Message}");
+                return new APIResponse { Result = "fail", ErrorMessage = ex.Message };
+            }
+        }
+
+        public async Task<APIResponse> ApprovePurchaseReturn(string returnNo, string companyId, string approvedBy, string ip)
+        {
+            using var tx = await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+            try
+            {
+                var purchaseReturn = await _db.TblPurchaseReturns
+                    .Include(row => row.Items)
+                    .FirstOrDefaultAsync(row => row.ReturnNo == returnNo && row.CompanyId == companyId);
+                if (purchaseReturn == null)
+                    return new APIResponse { Result = "fail", ErrorMessage = "Purchase return was not found for this company." };
+                if (!string.Equals(purchaseReturn.Status, "pending", StringComparison.OrdinalIgnoreCase))
+                    return new APIResponse { Result = "fail", ErrorMessage = "Only pending purchase returns can be approved." };
+
+                var invoice = await _db.TblPurchaseInvoices
+                    .FirstOrDefaultAsync(row => row.CompanyId == companyId
+                        && row.PiNumber == purchaseReturn.PiNumber
+                        && row.VendorId == purchaseReturn.VendorId);
+                if (invoice == null)
+                    return new APIResponse { Result = "fail", ErrorMessage = "The return's purchase invoice could not be found." };
+
+                var otherReturnNos = await _db.TblPurchaseReturns
+                    .Where(row => row.CompanyId == companyId && row.PiNumber == purchaseReturn.PiNumber
+                        && row.ReturnNo != purchaseReturn.ReturnNo
+                        && (row.Status == "pending" || row.Status == "approved"))
+                    .Select(row => row.ReturnNo)
+                    .ToListAsync();
+                var reservedQuantities = await _db.TblPurchaseReturnItems
+                    .Where(item => otherReturnNos.Contains(item.ReturnNo))
+                    .GroupBy(item => item.ProductId)
+                    .Select(group => new { ProductId = group.Key, Quantity = group.Sum(item => item.Quantity) })
+                    .ToDictionaryAsync(row => row.ProductId, row => row.Quantity);
+
+                foreach (var item in purchaseReturn.Items)
+                {
+                    var invoiceQuantity = await _db.TblPurchaseInvoiceItems
+                        .Where(row => row.PiNumber == invoice.PiNumber && row.ProductId == item.ProductId)
+                        .SumAsync(row => (decimal?)row.Quantity) ?? 0m;
+                    var alreadyReserved = reservedQuantities.TryGetValue(item.ProductId, out var reserved) ? reserved : 0m;
+                    if (item.Quantity + alreadyReserved > invoiceQuantity)
+                        return new APIResponse { Result = "fail", ErrorMessage = $"Returned quantity for {item.ProductName ?? item.ProductId} exceeds the invoice quantity." };
+
+                    var movementAlreadyApplied = await _db.TblStockMovements.AnyAsync(row =>
+                        row.CompanyId == companyId
+                        && row.ReferenceType == "PURCHASE_RETURN"
+                        && row.ReferenceNo == purchaseReturn.ReturnNo
+                        && row.ProductId == item.ProductId);
+                    if (movementAlreadyApplied)
+                        continue;
+
+                    var product = await _db.TblProducts.FirstOrDefaultAsync(row =>
+                        row.CompanyId == companyId && row.UniqueKeyID == item.ProductId);
+                    if (product == null)
+                        return new APIResponse { Result = "fail", ErrorMessage = $"Product {item.ProductName ?? item.ProductId} could not be found." };
+                    var stockBefore = product.StockQty ?? 0m;
+                    if (stockBefore < item.Quantity)
+                        return new APIResponse { Result = "fail", ErrorMessage = $"Insufficient stock to approve the return for {item.ProductName ?? item.ProductId}." };
+
+                    product.StockQty = stockBefore - item.Quantity;
+                    _db.TblStockMovements.Add(new TblStockMovement
+                    {
+                        CompanyId = companyId,
+                        ProductId = item.ProductId,
+                        MovementType = "OUT",
+                        ReferenceType = "PURCHASE_RETURN",
+                        ReferenceNo = purchaseReturn.ReturnNo,
+                        Quantity = item.Quantity,
+                        Rate = item.Rate,
+                        StockBefore = stockBefore,
+                        StockAfter = product.StockQty,
+                        MovementDate = DateTime.UtcNow,
+                        CreateBy = approvedBy,
+                        CreateIp = ip
+                    });
+                }
+
+                invoice.OutstandingAmount = Math.Max(0m, invoice.OutstandingAmount - purchaseReturn.GrandTotal);
+                invoice.Status = invoice.OutstandingAmount <= 0m
+                    ? "paid"
+                    : invoice.PaidAmount > 0m ? "partial" : "pending";
+                invoice.UpdateBy = approvedBy;
+                invoice.UpdateDate = DateTime.UtcNow;
+                invoice.UpdateIp = ip;
+
+                var invoiceLedger = await _db.TblPurchaseLedgers.FirstOrDefaultAsync(row =>
+                    row.CompanyId == companyId
+                    && row.ReferenceType == "PURCHASE_INVOICE"
+                    && row.ReferenceNumber == invoice.PiNumber
+                    && row.IsActive);
+                if (invoiceLedger != null)
+                    invoiceLedger.OutstandingAmount = invoice.OutstandingAmount;
+
+                var existingReturnLedger = await _db.TblPurchaseLedgers.FirstOrDefaultAsync(row =>
+                    row.CompanyId == companyId
+                    && row.ReferenceType == "RETURN"
+                    && row.ReferenceNumber == purchaseReturn.ReturnNo);
+                if (existingReturnLedger == null)
+                {
+                    _db.TblPurchaseLedgers.Add(new TblPurchaseLedger
+                    {
+                        CompanyId = companyId,
+                        VendorId = purchaseReturn.VendorId,
+                        ReferenceType = "RETURN",
+                        ReferenceNumber = purchaseReturn.ReturnNo,
+                        ReferenceDate = purchaseReturn.ReturnDate,
+                        DebitAmount = purchaseReturn.GrandTotal,
+                        CreditAmount = 0m,
+                        OutstandingAmount = invoice.OutstandingAmount,
+                        Description = $"Purchase Return {purchaseReturn.ReturnNo}",
+                        IsActive = true,
+                        CreateBy = approvedBy,
+                        CreateDate = DateTime.UtcNow,
+                        CreateIp = ip
+                    });
+                }
+                else
+                {
+                    existingReturnLedger.DebitAmount = purchaseReturn.GrandTotal;
+                    existingReturnLedger.OutstandingAmount = invoice.OutstandingAmount;
+                    existingReturnLedger.Description = $"Purchase Return {purchaseReturn.ReturnNo}";
+                    existingReturnLedger.IsActive = true;
+                }
+
+                purchaseReturn.Status = "approved";
+                await _db.SaveChangesAsync();
+                await tx.CommitAsync();
+                return new APIResponse
+                {
+                    Result = "pass",
+                    Data = new { returnNo = purchaseReturn.ReturnNo, invoice.OutstandingAmount },
+                    ErrorMessage = "Purchase return approved"
+                };
+            }
+            catch (Exception ex)
+            {
+                await tx.RollbackAsync();
+                _logger.LogError(ex, "[PURCHASE] ApprovePurchaseReturn failed for {ReturnNo}", returnNo);
+                return new APIResponse { Result = "fail", ErrorMessage = ex.Message };
+            }
+        }
+
+        public async Task<APIResponse> DeletePendingPurchaseReturn(string returnNo, string companyId, string deletedBy, string ip)
+        {
+            using var tx = await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+            try
+            {
+                var purchaseReturn = await _db.TblPurchaseReturns
+                    .Include(row => row.Items)
+                    .FirstOrDefaultAsync(row => row.ReturnNo == returnNo && row.CompanyId == companyId);
+                if (purchaseReturn == null)
+                    return new APIResponse { Result = "fail", ErrorMessage = "Purchase return was not found for this company." };
+                if (!string.Equals(purchaseReturn.Status, "pending", StringComparison.OrdinalIgnoreCase))
+                    return new APIResponse { Result = "fail", ErrorMessage = "Only pending purchase returns can be deleted." };
+
+                // Older versions applied stock and ledger effects before approval; reverse any such effects.
+                var priorStockMovements = await _db.TblStockMovements
+                    .Where(row => row.CompanyId == companyId
+                        && row.ReferenceType == "PURCHASE_RETURN"
+                        && row.ReferenceNo == purchaseReturn.ReturnNo
+                        && row.MovementType == "OUT")
+                    .GroupBy(row => row.ProductId)
+                    .Select(group => new { ProductId = group.Key, Quantity = group.Sum(row => row.Quantity) })
+                    .ToListAsync();
+                foreach (var movement in priorStockMovements)
+                {
+                    var product = await _db.TblProducts.FirstOrDefaultAsync(row =>
+                        row.CompanyId == companyId && row.UniqueKeyID == movement.ProductId);
+                    if (product == null)
+                        return new APIResponse { Result = "fail", ErrorMessage = $"Cannot delete return because product {movement.ProductId} was not found." };
+
+                    var stockBefore = product.StockQty ?? 0m;
+                    product.StockQty = stockBefore + movement.Quantity;
+                    _db.TblStockMovements.Add(new TblStockMovement
+                    {
+                        CompanyId = companyId,
+                        ProductId = movement.ProductId,
+                        MovementType = "IN",
+                        ReferenceType = "PURCHASE_RETURN_DELETE_REVERSAL",
+                        ReferenceNo = purchaseReturn.ReturnNo,
+                        Quantity = movement.Quantity,
+                        StockBefore = stockBefore,
+                        StockAfter = product.StockQty,
+                        MovementDate = DateTime.UtcNow,
+                        CreateBy = deletedBy,
+                        CreateIp = ip
+                    });
+                }
+
+                var legacyLedger = await _db.TblPurchaseLedgers
+                    .Where(row => row.CompanyId == companyId
+                        && row.ReferenceType == "RETURN"
+                        && row.ReferenceNumber == purchaseReturn.ReturnNo
+                        && row.IsActive)
+                    .ToListAsync();
+                foreach (var ledgerEntry in legacyLedger)
+                    ledgerEntry.IsActive = false;
+
+                _db.TblPurchaseReturnItems.RemoveRange(purchaseReturn.Items);
+                _db.TblPurchaseReturns.Remove(purchaseReturn);
+                await _db.SaveChangesAsync();
+                await tx.CommitAsync();
+                return new APIResponse { Result = "pass", ErrorMessage = "Pending purchase return deleted." };
+            }
+            catch (Exception ex)
+            {
+                await tx.RollbackAsync();
+                _logger.LogError(ex, "[PURCHASE] DeletePendingPurchaseReturn failed for {ReturnNo}", returnNo);
+                return new APIResponse { Result = "fail", ErrorMessage = ex.Message };
+            }
+        }
+
+        public async Task<APIResponse> CancelApprovedPurchaseReturn(string returnNo, string companyId, string cancelledBy, string ip)
+        {
+            using var tx = await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+            try
+            {
+                var purchaseReturn = await _db.TblPurchaseReturns
+                    .Include(row => row.Items)
+                    .FirstOrDefaultAsync(row => row.ReturnNo == returnNo && row.CompanyId == companyId);
+                if (purchaseReturn == null)
+                    return new APIResponse { Result = "fail", ErrorMessage = "Purchase return was not found for this company." };
+                if (!string.Equals(purchaseReturn.Status, "approved", StringComparison.OrdinalIgnoreCase))
+                    return new APIResponse { Result = "fail", ErrorMessage = "Only approved purchase returns can be cancelled." };
+
+                var invoice = await _db.TblPurchaseInvoices
+                    .FirstOrDefaultAsync(row => row.CompanyId == companyId
+                        && row.PiNumber == purchaseReturn.PiNumber
+                        && row.VendorId == purchaseReturn.VendorId);
+                if (invoice == null)
+                    return new APIResponse { Result = "fail", ErrorMessage = "The return's purchase invoice could not be found." };
+
+                foreach (var item in purchaseReturn.Items)
+                {
+                    var product = await _db.TblProducts.FirstOrDefaultAsync(row =>
+                        row.CompanyId == companyId && row.UniqueKeyID == item.ProductId);
+                    if (product == null)
+                        return new APIResponse { Result = "fail", ErrorMessage = $"Cannot cancel return because product {item.ProductName ?? item.ProductId} was not found." };
+
+                    var stockBefore = product.StockQty ?? 0m;
+                    product.StockQty = stockBefore + item.Quantity;
+                    _db.TblStockMovements.Add(new TblStockMovement
+                    {
+                        CompanyId = companyId,
+                        ProductId = item.ProductId,
+                        MovementType = "IN",
+                        ReferenceType = "PURCHASE_RETURN_REVERSAL",
+                        ReferenceNo = purchaseReturn.ReturnNo,
+                        Quantity = item.Quantity,
+                        Rate = item.Rate,
+                        StockBefore = stockBefore,
+                        StockAfter = product.StockQty,
+                        MovementDate = DateTime.UtcNow,
+                        CreateBy = cancelledBy,
+                        CreateIp = ip
+                    });
+                }
+
+                purchaseReturn.Status = "cancelled";
+                var otherApprovedReturnTotal = await _db.TblPurchaseReturns
+                    .Where(row => row.CompanyId == companyId
+                        && row.PiNumber == invoice.PiNumber
+                        && row.ReturnNo != purchaseReturn.ReturnNo
+                        && row.Status == "approved")
+                    .SumAsync(row => (decimal?)row.GrandTotal) ?? 0m;
+                invoice.OutstandingAmount = Math.Max(0m, invoice.GrandTotal - invoice.PaidAmount - otherApprovedReturnTotal);
+                invoice.Status = invoice.OutstandingAmount <= 0m
+                    ? "paid"
+                    : invoice.PaidAmount > 0m ? "partial" : "pending";
+                invoice.UpdateBy = cancelledBy;
+                invoice.UpdateDate = DateTime.UtcNow;
+                invoice.UpdateIp = ip;
+
+                var invoiceLedger = await _db.TblPurchaseLedgers.FirstOrDefaultAsync(row =>
+                    row.CompanyId == companyId
+                    && row.ReferenceType == "PURCHASE_INVOICE"
+                    && row.ReferenceNumber == invoice.PiNumber
+                    && row.IsActive);
+                if (invoiceLedger != null)
+                    invoiceLedger.OutstandingAmount = invoice.OutstandingAmount;
+
+                var existingReversal = await _db.TblPurchaseLedgers.FirstOrDefaultAsync(row =>
+                    row.CompanyId == companyId
+                    && row.ReferenceType == "RETURN_REVERSAL"
+                    && row.ReferenceNumber == purchaseReturn.ReturnNo
+                    && row.IsActive);
+                if (existingReversal == null)
+                {
+                    _db.TblPurchaseLedgers.Add(new TblPurchaseLedger
+                    {
+                        CompanyId = companyId,
+                        VendorId = purchaseReturn.VendorId,
+                        ReferenceType = "RETURN_REVERSAL",
+                        ReferenceNumber = purchaseReturn.ReturnNo,
+                        ReferenceDate = DateTime.UtcNow,
+                        DebitAmount = 0m,
+                        CreditAmount = purchaseReturn.GrandTotal,
+                        OutstandingAmount = invoice.OutstandingAmount,
+                        Description = $"Cancellation reversal for Purchase Return {purchaseReturn.ReturnNo}",
+                        IsActive = true,
+                        CreateBy = cancelledBy,
+                        CreateDate = DateTime.UtcNow,
+                        CreateIp = ip
+                    });
+                }
+
+                await _db.SaveChangesAsync();
+                await tx.CommitAsync();
+                return new APIResponse
+                {
+                    Result = "pass",
+                    Data = new { returnNo = purchaseReturn.ReturnNo, invoice.OutstandingAmount },
+                    ErrorMessage = "Approved purchase return cancelled and reversed."
+                };
+            }
+            catch (Exception ex)
+            {
+                await tx.RollbackAsync();
+                _logger.LogError(ex, "[PURCHASE] CancelApprovedPurchaseReturn failed for {ReturnNo}", returnNo);
+                return new APIResponse { Result = "fail", ErrorMessage = ex.Message };
+            }
+        }
+
+        // ─────────────────────────────────────────────────────────────────────
+        // REPORTS
+        // ─────────────────────────────────────────────────────────────────────
+        public async Task<APIResponse> GetPurchaseRegister(string companyId, DateTime from, DateTime to)
+        {
+            try
+            {
+                var startDate = from.Date;
+                var endExclusive = to.Date.AddDays(1);
+                var invoices = await _db.TblPurchaseInvoices
+                    .Where(invoice => invoice.CompanyId == companyId &&
+                                      invoice.InvoiceDate >= startDate && invoice.InvoiceDate < endExclusive)
+                    .AsNoTracking()
+                    .OrderByDescending(invoice => invoice.InvoiceDate)
+                    .ThenByDescending(invoice => invoice.PiNumber)
+                    .ToListAsync();
+
+                var vendorIds = invoices.Select(invoice => invoice.VendorId).Distinct().ToList();
+                var vendorNames = await _db.TblVendors
+                    .Where(vendor => vendor.CompanyId == companyId && vendorIds.Contains(vendor.VendorId))
+                    .AsNoTracking()
+                    .Select(vendor => new { vendor.VendorId, vendor.VendorName })
+                    .ToDictionaryAsync(vendor => vendor.VendorId, vendor => vendor.VendorName);
+
+                var rows = invoices.Select(invoice => new PurchaseRegisterRowDto
+                {
+                    PiNumber = invoice.PiNumber,
+                    InvoiceDate = invoice.InvoiceDate,
+                    VendorName = vendorNames.TryGetValue(invoice.VendorId, out var vendorName)
+                        ? vendorName
+                        : invoice.VendorId,
+                    Subtotal = invoice.Subtotal,
+                    TotalGstAmount = invoice.TotalGstAmount,
+                    GrandTotal = invoice.GrandTotal,
+                    PaidAmount = invoice.PaidAmount,
+                    OutstandingAmount = invoice.OutstandingAmount,
+                    Status = invoice.Status
+                }).ToList();
+
+                return new APIResponse { Result = "pass", Data = rows };
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[PURCHASE-REPORT] GetPurchaseRegister failed for company {CompanyId}", companyId);
+                return new APIResponse { Result = "fail", ErrorMessage = ex.Message };
+            }
+        }
+
+        public async Task<APIResponse> GetVendorOutstanding(string companyId)
+        {
+            try
+            {
+                var invoices = await _db.TblPurchaseInvoices
+                    .Where(invoice => invoice.CompanyId == companyId && invoice.Status.ToLower() != "cancelled")
+                    .AsNoTracking()
+                    .ToListAsync();
+                var vendorIds = invoices.Select(invoice => invoice.VendorId).Distinct().ToList();
+                var vendors = await _db.TblVendors
+                    .Where(vendor => vendor.CompanyId == companyId && vendorIds.Contains(vendor.VendorId))
+                    .AsNoTracking()
+                    .ToDictionaryAsync(vendor => vendor.VendorId);
+                var today = DateTime.UtcNow.Date;
+
+                var rows = invoices
+                    .GroupBy(invoice => invoice.VendorId)
+                    .Select(group =>
+                    {
+                        var openInvoices = group.Where(invoice => invoice.OutstandingAmount > 0m).ToList();
+                        var overdueInvoices = openInvoices
+                            .Where(invoice => invoice.DueDate.Date < today)
+                            .ToList();
+                        vendors.TryGetValue(group.Key, out var vendor);
+                        return new VendorOutstandingDto
+                        {
+                            VendorId = group.Key,
+                            VendorName = vendor?.VendorName ?? group.Key,
+                            Gstin = vendor?.Gstin,
+                            TotalPurchased = group.Sum(invoice => invoice.GrandTotal),
+                            TotalPaid = group.Sum(invoice => invoice.PaidAmount),
+                            OutstandingAmount = openInvoices.Sum(invoice => invoice.OutstandingAmount),
+                            OverdueAmount = overdueInvoices.Sum(invoice => invoice.OutstandingAmount),
+                            OverdueInvoices = overdueInvoices.Count,
+                            OldestDueDate = overdueInvoices.Count > 0
+                                ? overdueInvoices.Min(invoice => (DateTime?)invoice.DueDate)
+                                : null
+                        };
+                    })
+                    .Where(row => row.OutstandingAmount > 0m)
+                    .OrderBy(row => row.VendorName)
+                    .ToList();
+
+                return new APIResponse { Result = "pass", Data = rows };
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[PURCHASE-REPORT] GetVendorOutstanding failed for company {CompanyId}", companyId);
+                return new APIResponse { Result = "fail", ErrorMessage = ex.Message };
+            }
+        }
+
+        public async Task<APIResponse> GetPurchaseStockSummary(string companyId)
+        {
+            try
+            {
+                var products = await _db.TblProducts
+                    .Where(product => product.CompanyId == companyId)
+                    .AsNoTracking()
+                    .ToListAsync();
+                var rows = products.Select(product =>
+                {
+                    var stockQty = product.StockQty ?? 0m;
+                    var reorderLevel = product.ReorderLevel ?? 0m;
+                    return new PurchaseStockSummaryDto
+                    {
+                        ProductId = product.UniqueKeyID,
+                        ProductName = product.ProductName,
+                        StockQty = stockQty,
+                        MinStockQty = product.MinStockQty ?? 0m,
+                        ReorderLevel = reorderLevel,
+                        LastPurchaseRate = product.LastPurchaseRate,
+                        LastPurchaseDate = product.LastPurchaseDate,
+                        IsBelowReorder = reorderLevel > 0m && stockQty <= reorderLevel,
+                        IsOutOfStock = stockQty <= 0m
+                    };
+                }).OrderBy(row => row.ProductName).ToList();
+
+                return new APIResponse { Result = "pass", Data = rows };
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[PURCHASE-REPORT] GetPurchaseStockSummary failed for company {CompanyId}", companyId);
                 return new APIResponse { Result = "fail", ErrorMessage = ex.Message };
             }
         }

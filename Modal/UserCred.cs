@@ -1,4 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations;
 
 namespace store_app_apis.Modal
 {
@@ -13,3 +13,4 @@ namespace store_app_apis.Modal
     }
 
 }
+

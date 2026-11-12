@@ -174,6 +174,22 @@ public class CompanyService : ICompanyService
                 AccountNumber = request.AccountNumber,
                 Ifsc = request.Ifsc,
                 AccountAddress = request.AccountAddress,
+                SalesInvoiceRateMode = NormalizeSalesInvoiceRateMode(request.SalesInvoiceRateMode),
+                DefaultProductCategoryCode = request.DefaultProductCategoryCode,
+                InvoiceDisplayNumberMode = NormalizeInvoiceDisplayNumberMode(request.InvoiceDisplayNumberMode),
+                InvoiceDisplayNumberPrefix = NormalizeInvoiceDisplayNumberPrefix(request.InvoiceDisplayNumberPrefix, companyId),
+                DiscountMode = NormalizeDiscountMode(request.DiscountMode),
+                DiscountType = NormalizeDiscountType(request.DiscountType),
+                DiscountValue = Math.Max(0m, request.DiscountValue),
+                CurrencyNumberFormat = NormalizeCurrencyNumberFormat(request.CurrencyNumberFormat),
+                InvoicePdfFileNameFormat = NormalizeInvoicePdfFileNameFormat(request.InvoicePdfFileNameFormat),
+                ShowActionPreview = request.ShowActionPreview,
+                ShowActionPdf = request.ShowActionPdf,
+                ShowActionPosPrint = request.ShowActionPosPrint,
+                ShowActionPosPreview = request.ShowActionPosPreview,
+                ShowActionEmail = request.ShowActionEmail,
+                ShowActionWhatsApp = request.ShowActionWhatsApp,
+                ShowActionStatement = request.ShowActionStatement,
                 CreatedDate = DateTime.UtcNow,
                 CreateIp = clientIp,
                 // Ensure no update audit values on initial create
@@ -298,16 +314,13 @@ public class CompanyService : ICompanyService
                 }
             }
 
-            // Enforce single admin update rule:
-            // - Admin users are allowed to update company details only once. We use UpdatedDate as a proxy
-            //   for a prior update (if UpdatedDate != null then an edit has already occurred).
-            // - Super-admins can update without this restriction.
+            // Restriction: only super-admin may update core identity values (company name, GST, address).
             var isSuperAdmin = string.Equals(requester.Role, "super_admin", StringComparison.OrdinalIgnoreCase);
             var isAdmin = string.Equals(requester.Role, "admin", StringComparison.OrdinalIgnoreCase);
-            if (isAdmin && company.UpdatedDate != null && !isSuperAdmin)
+            if (isAdmin && !isSuperAdmin && (request.Name != null || request.GstNumber != null || request.AddressDetails != null))
             {
                 response.Result = "fail";
-                response.ErrorMessage = "Admin can update company details only once. Request super_admin for further changes.";
+                response.ErrorMessage = "Only super_admin can update company name, GST number, and address.";
                 return response;
             }
 
@@ -326,6 +339,22 @@ public class CompanyService : ICompanyService
             if (request.AccountNumber != null) company.AccountNumber = request.AccountNumber;
             if (request.Ifsc != null) company.Ifsc = request.Ifsc;
             if (request.AccountAddress != null) company.AccountAddress = request.AccountAddress;
+            if (request.SalesInvoiceRateMode != null) company.SalesInvoiceRateMode = NormalizeSalesInvoiceRateMode(request.SalesInvoiceRateMode);
+            if (request.DefaultProductCategoryCode != null) company.DefaultProductCategoryCode = request.DefaultProductCategoryCode;
+            if (request.InvoiceDisplayNumberMode != null) company.InvoiceDisplayNumberMode = NormalizeInvoiceDisplayNumberMode(request.InvoiceDisplayNumberMode);
+            if (request.InvoiceDisplayNumberPrefix != null) company.InvoiceDisplayNumberPrefix = NormalizeInvoiceDisplayNumberPrefix(request.InvoiceDisplayNumberPrefix, company.CompanyId);
+            if (request.DiscountMode != null) company.DiscountMode = NormalizeDiscountMode(request.DiscountMode);
+            if (request.DiscountType != null) company.DiscountType = NormalizeDiscountType(request.DiscountType);
+            if (request.DiscountValue.HasValue) company.DiscountValue = Math.Max(0m, request.DiscountValue.Value);
+            if (request.CurrencyNumberFormat != null) company.CurrencyNumberFormat = NormalizeCurrencyNumberFormat(request.CurrencyNumberFormat);
+            if (request.InvoicePdfFileNameFormat != null) company.InvoicePdfFileNameFormat = NormalizeInvoicePdfFileNameFormat(request.InvoicePdfFileNameFormat);
+            if (request.ShowActionPreview.HasValue) company.ShowActionPreview = request.ShowActionPreview.Value;
+            if (request.ShowActionPdf.HasValue) company.ShowActionPdf = request.ShowActionPdf.Value;
+            if (request.ShowActionPosPrint.HasValue) company.ShowActionPosPrint = request.ShowActionPosPrint.Value;
+            if (request.ShowActionPosPreview.HasValue) company.ShowActionPosPreview = request.ShowActionPosPreview.Value;
+            if (request.ShowActionEmail.HasValue) company.ShowActionEmail = request.ShowActionEmail.Value;
+            if (request.ShowActionWhatsApp.HasValue) company.ShowActionWhatsApp = request.ShowActionWhatsApp.Value;
+            if (request.ShowActionStatement.HasValue) company.ShowActionStatement = request.ShowActionStatement.Value;
 
             company.UpdatedDate = DateTime.UtcNow;
             company.UpdateIp = clientIp;
@@ -1030,6 +1059,45 @@ public class CompanyService : ICompanyService
             return null;
         }
     }
+    private static string NormalizeSalesInvoiceRateMode(string? value)
+    {
+        return string.Equals(value, "with_tax", StringComparison.OrdinalIgnoreCase)
+            ? "with_tax"
+            : "without_tax";
+    }
+
+    private static string NormalizeInvoiceDisplayNumberMode(string? value)
+        => string.Equals(value, "auto", StringComparison.OrdinalIgnoreCase) ? "auto" : "manual";
+
+    private static string NormalizeInvoiceDisplayNumberPrefix(string? value, string companyId)
+        => string.IsNullOrWhiteSpace(value) ? companyId : new string(value.Trim().ToUpperInvariant().Where(char.IsLetterOrDigit).ToArray());
+
+    private static string NormalizeDiscountMode(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "none";
+        var normalized = value.Trim();
+        return normalized.ToLowerInvariant() switch
+        {
+            "itemwise" => "itemwise",
+            "invoicewise" => "invoicewise",
+            "both" => "both",
+            _ => "none"
+        };
+    }
+
+    private static string NormalizeDiscountType(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "percentage";
+        return value.Trim().Equals("manual", StringComparison.OrdinalIgnoreCase) ? "manual" : "percentage";
+    }
+
+    private static string NormalizeCurrencyNumberFormat(string? value)
+        => string.Equals(value, "en-US", StringComparison.OrdinalIgnoreCase) ? "en-US" : "en-IN";
+
+    private static string NormalizeInvoicePdfFileNameFormat(string? value)
+        => string.Equals(value, "company_invoice_unique", StringComparison.OrdinalIgnoreCase)
+            ? "company_invoice_unique"
+            : "company_year_display";
 
     /// <summary>
     /// Map TblCompanyImproved to CompanyResponse DTO
@@ -1054,9 +1122,26 @@ public class CompanyService : ICompanyService
             AccountNumber = company.AccountNumber,
             Ifsc = company.Ifsc,
             AccountAddress = company.AccountAddress,
+            SalesInvoiceRateMode = NormalizeSalesInvoiceRateMode(company.SalesInvoiceRateMode),
+            DefaultProductCategoryCode = company.DefaultProductCategoryCode,
+            InvoiceDisplayNumberMode = NormalizeInvoiceDisplayNumberMode(company.InvoiceDisplayNumberMode),
+            InvoiceDisplayNumberPrefix = NormalizeInvoiceDisplayNumberPrefix(company.InvoiceDisplayNumberPrefix, company.CompanyId),
+            DiscountMode = NormalizeDiscountMode(company.DiscountMode),
+            DiscountType = NormalizeDiscountType(company.DiscountType),
+            DiscountValue = company.DiscountValue,
+            CurrencyNumberFormat = NormalizeCurrencyNumberFormat(company.CurrencyNumberFormat),
+            InvoicePdfFileNameFormat = NormalizeInvoicePdfFileNameFormat(company.InvoicePdfFileNameFormat),
+            ShowActionPreview = company.ShowActionPreview,
+            ShowActionPdf = company.ShowActionPdf,
+            ShowActionPosPrint = company.ShowActionPosPrint,
+            ShowActionPosPreview = company.ShowActionPosPreview,
+            ShowActionEmail = company.ShowActionEmail,
+            ShowActionWhatsApp = company.ShowActionWhatsApp,
+            ShowActionStatement = company.ShowActionStatement,
             CreatedDate = company.CreatedDate,
             UpdatedDate = company.UpdatedDate,
             UniqueKeyID = company.UniqueKeyID
         };
     }
 }
+

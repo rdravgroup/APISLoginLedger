@@ -40,7 +40,21 @@ namespace store_app_apis.Controllers
 
         [HttpGet("GetMenusPermissionByRole")]
         public async Task<IActionResult> GetMenusPermissionByRole(string userrole, string menucode)
-            => Ok(await this.userRole.GetAllMenusPermissionByRole(userrole, menucode));
+        {
+            var traceId = HttpContext.TraceIdentifier;
+            _logger.LogInformation("[MENU-AUTH] Permission lookup started. Role={UserRole}, Menu={MenuCode}, TraceId={TraceId}", userrole, menucode, traceId);
+            try
+            {
+                var permission = await this.userRole.GetAllMenusPermissionByRole(userrole, menucode);
+                _logger.LogInformation("[MENU-AUTH] Permission lookup completed. Role={UserRole}, Menu={MenuCode}, HaveView={HaveView}, HaveAdd={HaveAdd}, HaveEdit={HaveEdit}, HaveDelete={HaveDelete}, TraceId={TraceId}", userrole, menucode, permission.Haveview, permission.Haveadd, permission.Haveedit, permission.Havedelete, traceId);
+                return Ok(permission);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[MENU-AUTH] Permission lookup failed. Role={UserRole}, Menu={MenuCode}, TraceId={TraceId}", userrole, menucode, traceId);
+                return StatusCode(500, new { result = "fail", errorMessage = "Unable to load menu permissions", traceId });
+            }
+        }
 
         // ── NEW: one call returns all permissions for a role ──────────────────
         [HttpGet("GetAllPermissionsByRole")]
@@ -65,14 +79,20 @@ namespace store_app_apis.Controllers
         {
             if (string.IsNullOrWhiteSpace(userrole))
                 return BadRequest(new { result = "fail", errorMessage = "userrole required" });
+            var traceId = HttpContext.TraceIdentifier;
             try
             {
-                return Ok(await this.userRole.GetMenuTree(userrole));
+                var menuTree = await this.userRole.GetMenuTree(userrole);
+                var menuCodes = menuTree.Tree
+                    .SelectMany(parent => new[] { parent.Code }.Concat(parent.Children.Select(child => child.Code)))
+                    .ToArray();
+                _logger.LogInformation("[MENU-AUTH] Menu tree loaded. Role={UserRole}, MenuCount={MenuCount}, HasSalesPayments={HasSalesPayments}, TraceId={TraceId}", userrole, menuCodes.Length, menuCodes.Contains("sales-payments", StringComparer.OrdinalIgnoreCase), traceId);
+                return Ok(menuTree);
             }
             catch (Exception ex)
             {
-                _logger.LogError($"[USERROLE-CTRL] Exception in GetMenuTree: {ex.Message}");
-                return StatusCode(500, new { result = "fail", errorMessage = $"Internal server error: {ex.Message}" });
+                _logger.LogError(ex, "[MENU-AUTH] Menu tree load failed. Role={UserRole}, TraceId={TraceId}", userrole, traceId);
+                return StatusCode(500, new { result = "fail", errorMessage = "Unable to load menu tree", traceId });
             }
         }
 

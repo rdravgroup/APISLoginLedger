@@ -17,6 +17,7 @@ namespace store_app_apis.Modal
         public string? Role { get; set; }
         public bool? Isactive { get; set; }
         public bool? Islocked { get; set; }
+        public bool MustChangePassword { get; set; }
         public int? FailAttempt { get; set; }
         public string? Address { get; set; }
         

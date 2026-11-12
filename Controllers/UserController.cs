@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -15,9 +15,12 @@ namespace store_app_apis.Controllers
     public class UserController : ControllerBase
     {
         private readonly IUserService userService;
-        public UserController(IUserService service)
+        private readonly ILoginLogService loginLogService;
+
+            public UserController(IUserService service, ILoginLogService loginLogService)
         {
             this.userService = service;
+            this.loginLogService = loginLogService;
         }
 
         [Authorize]
@@ -64,6 +67,24 @@ namespace store_app_apis.Controllers
             {
                 return Unauthorized(new { Result = "fail", ErrorMessage = "Invalid OTP or email" });
             }
+
+            var user = await this.userService.GetUserByEmail(req.Email);
+            if (user != null)
+            {
+                var ipAddress = LoginLogHelper.GetClientIpAddress(HttpContext);
+                var userAgent = LoginLogHelper.GetUserAgent(HttpContext);
+                await this.loginLogService.LogLogin(
+                    userId: user.Username ?? user.Email,
+                    email: user.Email,
+                    companyId: user.CompanyId ?? string.Empty,
+                    userRole: user.Role,
+                    authMethod: "OTP",
+                    ipAddress: ipAddress,
+                    userAgent: userAgent,
+                    deviceInfo: LoginLogHelper.GetDeviceInfo(userAgent),
+                    remarks: "Successful OTP login");
+            }
+
             return Ok(token);
         }
 
@@ -138,6 +159,37 @@ namespace store_app_apis.Controllers
                 return NotFound();
             }
             return Ok(data);
+        }
+
+        [Authorize(Roles = "super_admin")]
+        [HttpGet("GetAssignableRoles")]
+        public async Task<IActionResult> GetAssignableRoles()
+        {
+            var username = User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value;
+            return Ok(await userService.GetAssignableRoles(username ?? string.Empty));
+        }
+
+        [Authorize(Roles = "super_admin")]
+        [HttpPut("update-managed-user")]
+        public async Task<IActionResult> UpdateManagedUser([FromBody] UpdateManagedUserRequest request)
+        {
+            var username = User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value;
+            var result = await userService.UpdateManagedUser(username ?? string.Empty, request);
+            return result.Result == "pass" ? Ok(result) : BadRequest(result);
+        }
+
+        [Authorize(Roles = "super_admin")]
+        [HttpPost("create-managed-user")]
+        public async Task<IActionResult> CreateManagedUser([FromBody] CreateManagedUserRequest request)
+        {
+            var requester = User.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value;
+            if (string.IsNullOrWhiteSpace(requester)) return Unauthorized();
+            var origin = Request.Headers.Origin.ToString();
+            var applicationUrl = origin.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                ? $"{origin.TrimEnd('/')}/login"
+                : "https://login.codexclear.com/login";
+            var result = await userService.CreateManagedUser(requester, request, LoginLogHelper.GetClientIpAddress(HttpContext), applicationUrl);
+            return result.Result == "pass" ? Ok(result) : BadRequest(result);
         }
          
         [HttpGet("Getbycode")]
@@ -422,7 +474,33 @@ namespace store_app_apis.Controllers
                     return Unauthorized(new { Result = "fail", ErrorMessage = "Invalid identifier or password" });
                 }
 
-                return Ok(new { Result = "pass", Token = token.Token, RefreshToken = token.RefreshToken });
+                var user = await this.userService.GetUserByEmail(token.Email);
+                if (user != null)
+                {
+                    var ipAddress = LoginLogHelper.GetClientIpAddress(HttpContext);
+                    var userAgent = LoginLogHelper.GetUserAgent(HttpContext);
+                    await this.loginLogService.LogLogin(
+                        userId: user.Username ?? user.Email,
+                        email: user.Email,
+                        companyId: user.CompanyId ?? string.Empty,
+                        userRole: user.Role,
+                        authMethod: "Password",
+                        ipAddress: ipAddress,
+                        userAgent: userAgent,
+                        deviceInfo: LoginLogHelper.GetDeviceInfo(userAgent),
+                        remarks: "Successful password login");
+                }
+
+                return Ok(new
+                {
+                    Result = "pass",
+                    Token = token.Token,
+                    RefreshToken = token.RefreshToken,
+                    UserRole = token.UserRole,
+                    Username = token.Username,
+                    CompanyId = token.CompanyId,
+                    RequiresPasswordChange = token.RequiresPasswordChange
+                });
             }
             catch (InvalidOperationException ex) when (ex.Message == "PASSWORD_NOT_CREATED")
             {
@@ -433,7 +511,6 @@ namespace store_app_apis.Controllers
                 return BadRequest(new { Result = "fail", ErrorMessage = ex.Message });
             }
         }
-
         // ==================== SUPER ADMIN ROLE MANAGEMENT ENDPOINTS ====================
 
         /// <summary>
@@ -453,3 +530,4 @@ namespace store_app_apis.Controllers
 
     }
 }
+

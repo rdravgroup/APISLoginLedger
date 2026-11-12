@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Linq;
 using DocumentFormat.OpenXml.Office2013.Drawing.ChartStyle;
 using Microsoft.AspNetCore.Hosting;
@@ -129,7 +129,7 @@ namespace store_app_apis.Container
                     leftColumn.Item().Text(text =>
                     {
                         text.Span("Invoice date: ").SemiBold();
-                        text.Span($"{Model.InvoiceDate:d}");
+                        text.Span(Model.InvoiceDate.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture));
                         text.DefaultTextStyle(defaultTextStyle);
                     });
                 });
@@ -213,15 +213,14 @@ namespace store_app_apis.Container
             .Padding(3).DefaultTextStyle(defaultTextStyle)
             .Element(ComposeContentTaxDetails);
     });
-    
-    //// 5th row (Account Details)
-    //column.Item().Row(row =>
-    //{
-    //    row.RelativeItem(1.0f).Container()
-    //        .Background(Colors.White)
-    //        .Padding(3).DefaultTextStyle(defaultTextStyle)
-    //        .Element(ComposeContentAccountDetails);
-    //});
+    // 5th row (Account Details)
+    column.Item().Row(row =>
+    {
+        row.RelativeItem(1.0f).Container()
+            .Background(Colors.White)
+            .Padding(3).DefaultTextStyle(defaultTextStyle)
+            .Element(ComposeContentAccountDetails);
+    });
     
     // 6th row (Declaration and Signatory)
     column.Item().Row(row =>
@@ -335,8 +334,12 @@ namespace store_app_apis.Container
             decimal totalTaxable = CalculateTotalAmount(); // No change
             decimal cgstAmount = CalculateCgstAmount(); // No change
             decimal sgstAmount = CalculateSgstAmount(); // No change
-            decimal totalGst = cgstAmount + sgstAmount; // No change
-            decimal grandTotal = totalTaxable + totalGst; // No change
+            decimal igstAmount = CalculateIgstAmount();
+            decimal totalGst = cgstAmount + sgstAmount + igstAmount;
+            decimal preDiscountTotal = totalTaxable + totalGst;
+            decimal discountTotal = Model.DiscountAmount ??
+                (Model.ItemwiseDiscountAmount ?? CalculateItemwiseDiscount()) + (Model.InvoicewiseDiscountAmount ?? 0m);
+            decimal grandTotalAfterDiscount = Math.Max(0m, Model.TotalAmount ?? preDiscountTotal - discountTotal);
 
             container.PaddingVertical(1f).Table(table =>
             {
@@ -355,28 +358,43 @@ namespace store_app_apis.Container
                 table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten4).Background(Colors.Brown.Lighten5)
                     .Padding(4).AlignRight().Text($"₹{totalTaxable:F2}").Style(borderedStyle);
 
-                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten5).Background(Colors.Brown.Lighten5) // No change
-                    .Padding(4).AlignRight().Text("Total CGST").Style(borderedStyle); // Changed label
-                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten4).Background(Colors.Brown.Lighten5) // No change
-                    .Padding(4).AlignRight().Text($"₹{cgstAmount:F2}").Style(borderedStyle); // Changed value
+                //table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten5).Background(Colors.Brown.Lighten5) // No change
+                //    .Padding(4).AlignRight().Text("Total CGST").Style(borderedStyle); // Changed label
+                //table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten4).Background(Colors.Brown.Lighten5) // No change
+                //    .Padding(4).AlignRight().Text($"₹{cgstAmount:F2}").Style(borderedStyle); // Changed value
+
+                //table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten5).Background(Colors.Brown.Lighten5) // No change
+                //    .Padding(4).AlignRight().Text("Total SGST").Style(borderedStyle); // Changed label
+                //table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten4).Background(Colors.Brown.Lighten5) // No change
+                //    .Padding(4).AlignRight().Text($"₹{sgstAmount:F2}").Style(borderedStyle); // Changed value
+
+                //table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten5).Background(Colors.Brown.Lighten5) // No change
+                //    .Padding(4).AlignRight().Text("Total IGST").Style(borderedStyle);
+                //table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten4).Background(Colors.Brown.Lighten5)
+                //    .Padding(4).AlignRight().Text($"₹{igstAmount:F2}").Style(borderedStyle);
+
+                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten5).Background(Colors.Brown.Lighten5)
+                    .Padding(4).AlignRight().Text("Total GST").Style(borderedStyle);
+                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten4).Background(Colors.Brown.Lighten5)
+                    .Padding(4).AlignRight().Text($"₹{totalGst:F2}").Style(borderedStyle);
+
+                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten5).Background(Colors.Brown.Lighten5)
+                    .Padding(4).AlignRight().Text("Total").Style(borderedStyle);
+                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten4).Background(Colors.Brown.Lighten5)
+                    .Padding(4).AlignRight().Text($"₹{preDiscountTotal:F2}").Style(borderedStyle);
+
+                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten5).Background(Colors.Brown.Lighten5)
+                    .Padding(4).AlignRight().Text("Discount Total").Style(borderedStyle);
+                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten4).Background(Colors.Brown.Lighten5)
+                    .Padding(4).AlignRight().Text($"-₹{discountTotal:F2}").Style(borderedStyle);
 
                 table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten5).Background(Colors.Brown.Lighten5) // No change
-                    .Padding(4).AlignRight().Text("Total SGST").Style(borderedStyle); // Changed label
+                    .Padding(4).AlignRight().Text("Grand Total after Discount").Style(borderedStylebold);
                 table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten4).Background(Colors.Brown.Lighten5) // No change
-                    .Padding(4).AlignRight().Text($"₹{sgstAmount:F2}").Style(borderedStyle); // Changed value
-
-                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten5).Background(Colors.Brown.Lighten5) // No change
-                    .Padding(4).AlignRight().Text("Total GST (CGST+SGST)").Style(borderedStyle); // No change
-                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten4).Background(Colors.Brown.Lighten5) // No change
-                    .Padding(4).AlignRight().Text($"₹{totalGst:F2}").Style(borderedStyle); // No change
-
-                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten5).Background(Colors.Brown.Lighten5) // No change
-                    .Padding(4).AlignRight().Text("Grand Total").Style(borderedStylebold); // Changed label
-                table.Cell().Border(0.5f).BorderColor(Colors.Brown.Lighten4).Background(Colors.Brown.Lighten5) // No change
-                    .Padding(4).AlignRight().Text($"₹{grandTotal:F2}").Style(borderedStylebold); // No change
+                    .Padding(4).AlignRight().Text($"₹{grandTotalAfterDiscount:F2}").Style(borderedStylebold);
 
                 // **Last row should be full width & right-aligned**
-                table.Cell().ColumnSpan(2).Padding(5).AlignRight().Text($"Grand Total (in words): {InvoiceUtility.ConvertAmountToWords(grandTotal)}").FontSize(8).SemiBold().FontColor(Colors.Black);
+                table.Cell().ColumnSpan(2).Padding(5).AlignRight().Text($"Grand Total after Discount (in words): {InvoiceUtility.ConvertAmountToWords(grandTotalAfterDiscount)}").FontSize(8).SemiBold().FontColor(Colors.Black);
 
                 // (Grand total and amount-in-words already shown above)
             });
@@ -387,7 +405,8 @@ namespace store_app_apis.Container
             // Calculate tax amounts using consistent methods
             decimal cgstAmount = CalculateCgstAmount();
             decimal sgstAmount = CalculateSgstAmount();
-            decimal totalGst = cgstAmount + sgstAmount;
+            decimal igstAmount = CalculateIgstAmount();
+            decimal totalGst = cgstAmount + sgstAmount + igstAmount;
 
             container.PaddingVertical(3f).Row(row =>
             {
@@ -404,6 +423,7 @@ namespace store_app_apis.Container
                     {
                         columns.RelativeColumn(1f); // Central Tax
                         columns.RelativeColumn(1f); // State Tax
+                        columns.RelativeColumn(1f); // Integrated Tax
                         columns.RelativeColumn(1f); // Total Tax Amount
                     });
 
@@ -412,6 +432,8 @@ namespace store_app_apis.Container
                         .Text("Central Tax").SemiBold().FontSize(8f);
                     table.Cell().Container().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Padding(3f)
                         .Text("State Tax").SemiBold().FontSize(8f);
+                    table.Cell().Container().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Padding(3f)
+                        .Text("Integrated Tax").SemiBold().FontSize(8f);
                     table.Cell().Container().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Padding(3f)
                         .Text("Total Tax Amount").SemiBold().FontSize(8f);
 
@@ -423,183 +445,97 @@ namespace store_app_apis.Container
                     //    .Text($"Rate: {avgCgstRate:F2}%").FontSize(8f);  // ✅ Dynamic CGST Rate
                     //table.Cell().Container().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Padding(3f)
                     //    .Text($"Rate: {avgSgstRate:F2}%").FontSize(8f);  // ✅ Dynamic SGST Rate
-
-                    // Merged Cell for Total Tax Amount (RowSpan)
-                    table.Cell().RowSpan(2).Container().Border(1f).BorderColor(Colors.Grey.Lighten4).Padding(3f)
-                        .Text($"₹{totalGst:F2}").FontSize(8f);  // ✅ Calculated Total GST Amount
-
-                    // Tax Amount Row (Dynamically Filled)
+                    // Tax Amount Row. Keep each amount under its own GST column.
                     table.Cell().Container().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Padding(3f)
-                        .Text($"Amount: ₹{cgstAmount:F2}").FontSize(8f);  // ✅ Calculated CGST Amount
+                        .Text($"₹{cgstAmount:F2}").FontSize(8f);
                     table.Cell().Container().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Padding(3f)
-                        .Text($"Amount: ₹{sgstAmount:F2}").FontSize(8f);  // ✅ Calculated SGST Amount
+                        .Text($"₹{sgstAmount:F2}").FontSize(8f);
+                    table.Cell().Container().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Padding(3f)
+                        .Text(igstAmount > 0 ? $"₹{igstAmount:F2}" : "₹0.00").FontSize(8f);
+                    table.Cell().Container().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Padding(3f)
+                        .Text($"₹{totalGst:F2}").FontSize(8f);
                 });
             });
         }
 
-        // Helper method to calculate total amount from line items
+        private string GstMode => string.Equals(Model.GstCalculationType, "exclusive", StringComparison.OrdinalIgnoreCase) ? "exclusive" : "inclusive";
+        private bool IsInterStateSupply => Model.IsInterStateSupply;
+
+        private (decimal Rate, decimal Taxable, decimal Cgst, decimal Sgst, decimal Igst, decimal Gross, decimal GstRate) CalculateLineAmounts(TblSalesProductinfo item)
+        {
+            decimal qty = item.Quantity ?? 0m;
+            decimal gstRate = item.GstRate ?? item.Product?.TotalGstRate ?? 0m;
+            decimal rate = GstMode == "exclusive" ? (item.RateWithoutTax ?? item.Product?.RateWithoutTax ?? item.RateWithTax ?? 0m) : (item.RateWithTax ?? item.Product?.RateWithTax ?? 0m);
+            decimal gross;
+            decimal taxable;
+
+            if (item.TaxableAmount.HasValue && item.Amount.HasValue)
+            {
+                taxable = item.TaxableAmount.Value;
+                gross = item.Amount.Value;
+            }
+            else if (GstMode == "exclusive")
+            {
+                taxable = qty * rate;
+                gross = taxable + (taxable * gstRate / 100m);
+            }
+            else
+            {
+                gross = qty * rate;
+                taxable = gstRate > 0 ? gross / (1 + (gstRate / 100m)) : gross;
+            }
+
+            decimal gstAmount = gross - taxable;
+            decimal cgst = item.CgstAmount ?? (IsInterStateSupply ? 0m : gstAmount / 2m);
+            decimal sgst = item.SgstAmount ?? (IsInterStateSupply ? 0m : gstAmount / 2m);
+            decimal igst = item.IgstAmount ?? (IsInterStateSupply ? gstAmount : 0m);
+
+            return (rate, taxable, cgst, sgst, igst, gross, gstRate);
+        }
+
         private decimal CalculateTotalAmount()
         {
-            if (Model.SalesItems == null || Model.SalesItems.Count == 0)
-                return 0;
-            decimal totalTaxable = 0m;
-            foreach (var item in Model.SalesItems)
-            {
-                decimal qty = item.Quantity ?? 0m;
-                decimal rateWithTax = item.RateWithTax ?? 0m;
-
-                decimal gstPercent = item.Product?.TotalGstRate ?? 0m;
-
-                decimal taxableAmount = 0m;
-                if (gstPercent > 0 && rateWithTax > 0)
-                {
-                    // Reverse-calculate taxable amount from gross (route requested)
-                    taxableAmount = (rateWithTax * qty) / (1 + (gstPercent / 100));
-                }
-                else
-                {
-                    // GST 0% or missing -> taxable equals gross amount
-                    taxableAmount = rateWithTax * qty;
-                }
-
-                totalTaxable += taxableAmount;
-            }
-
-            return totalTaxable;
+            if (Model.SalesItems == null || Model.SalesItems.Count == 0) return 0;
+            return Model.SalesItems.Sum(item => CalculateLineAmounts(item).Taxable);
         }
 
-        // Helper method to calculate average CGST rate from products
-        //private decimal CalculateAverageCgstRate()
-        //{
-        //    // Use product-level CgstRate (or fallback to TotalGstRate/2) and compute a
-        //    // taxable-weighted average so the displayed percent reflects stored product rates.
-        //    if (Model.SalesItems == null || Model.SalesItems.Count == 0)
-        //        return 0;
+        private decimal CalculateItemwiseDiscount()
+        {
+            if (Model.SalesItems == null || Model.SalesItems.Count == 0) return 0m;
+            return Model.SalesItems.Sum(item =>
+            {
+                var amount = Math.Max(0m, item.Amount ?? CalculateLineAmounts(item).Gross);
+                var value = item.ItemDiscountValue ?? item.Product?.DiscountValue ?? 0m;
+                var type = item.ItemDiscountValue.HasValue
+                    ? item.ItemDiscountType
+                    : item.Product?.DiscountType;
+                if (value <= 0m || amount <= 0m) return 0m;
+                return string.Equals(type, "manual", StringComparison.OrdinalIgnoreCase)
+                    ? Math.Min(amount, value)
+                    : Math.Min(amount, amount * (Math.Min(100m, value) / 100m));
+            });
+        }
 
-        //    decimal weightedNumerator = 0m;
-        //    decimal totalTaxable = 0m;
-
-        //    foreach (var si in Model.SalesItems)
-        //    {
-        //        var prod = si.Product;
-        //        if (prod == null) continue;
-
-        //        decimal qty = si.Quantity ?? 0m;
-        //        decimal rateWithTax = si.RateWithTax ?? 0m;
-        //        decimal gstPercent = prod.TotalGstRate ?? 0m;
-
-        //        decimal taxable = 0m;
-        //        if (gstPercent > 0 && rateWithTax > 0)
-        //            taxable = (rateWithTax * qty) / (1 + (gstPercent / 100));
-        //        else
-        //            taxable = rateWithTax * qty;
-
-        //        var prodCgst = prod.CgstRate.HasValue ? prod.CgstRate.Value : (gstPercent / 2m);
-        //        weightedNumerator += taxable * prodCgst;
-        //        totalTaxable += taxable;
-        //    }
-
-        //    if (totalTaxable <= 0) return 0m;
-        //    return weightedNumerator / totalTaxable;
-        //}
-
-        // Helper method to calculate average SGST rate from products
-        //private decimal CalculateAverageSgstRate()
-        //{
-        //    // Use product-level ScgstRate (or fallback to TotalGstRate/2) and compute a
-        //    // taxable-weighted average so the displayed percent reflects stored product rates.
-        //    if (Model.SalesItems == null || Model.SalesItems.Count == 0)
-        //        return 0;
-
-        //    decimal weightedNumerator = 0m;
-        //    decimal totalTaxable = 0m;
-
-        //    foreach (var si in Model.SalesItems)
-        //    {
-        //        var prod = si.Product;
-        //        if (prod == null) continue;
-
-        //        decimal qty = si.Quantity ?? 0m;
-        //        decimal rateWithTax = si.RateWithTax ?? 0m;
-        //        decimal gstPercent = prod.TotalGstRate ?? 0m;
-
-        //        decimal taxable = 0m;
-        //        if (gstPercent > 0 && rateWithTax > 0)
-        //            taxable = (rateWithTax * qty) / (1 + (gstPercent / 100));
-        //        else
-        //            taxable = rateWithTax * qty;
-
-        //        var prodSgst = prod.ScgstRate.HasValue ? prod.ScgstRate.Value : (gstPercent / 2m);
-        //        weightedNumerator += taxable * prodSgst;
-        //        totalTaxable += taxable;
-        //    }
-
-        //    if (totalTaxable <= 0) return 0m;
-        //    return weightedNumerator / totalTaxable;
-        //}
-
-        // Helper method to calculate CGST amount
         private decimal CalculateCgstAmount()
         {
-            if (Model.SalesItems == null || Model.SalesItems.Count == 0)
-                return 0;
-            // Calculate CGST from each line item's product by splitting TotalGstRate equally
-            decimal cgstTotal = 0m;
-            foreach (var item in Model.SalesItems)
-            {
-                var prod = item.Product;
-                decimal qty = item.Quantity ?? 0m;
-                decimal rateWithTax = item.RateWithTax ?? 0m;
-                decimal gstPercent = prod?.TotalGstRate ?? 0m;
-
-                decimal taxable = 0m;
-                if (gstPercent > 0 && rateWithTax > 0)
-                    taxable = (rateWithTax * qty) / (1 + (gstPercent / 100));
-                else
-                    taxable = rateWithTax * qty;
-
-                decimal cgst = 0m;
-                if (gstPercent > 0)
-                    cgst = taxable * (gstPercent / 2m) / 100m;
-
-                cgstTotal += cgst;
-            }
-
-            return cgstTotal;
+            if (Model.SalesItems == null || Model.SalesItems.Count == 0) return 0;
+            return Model.SalesItems.Sum(item => CalculateLineAmounts(item).Cgst);
         }
 
-        // Helper method to calculate SGST amount
         private decimal CalculateSgstAmount()
         {
-            if (Model.SalesItems == null || Model.SalesItems.Count == 0)
-                return 0;
-            // Calculate SGST from each line item's product by splitting TotalGstRate equally
-            decimal sgstTotal = 0m;
-            foreach (var item in Model.SalesItems)
-            {
-                var prod = item.Product;
-                decimal qty = item.Quantity ?? 0m;
-                decimal rateWithTax = item.RateWithTax ?? 0m;
-                decimal gstPercent = prod?.TotalGstRate ?? 0m;
+            if (Model.SalesItems == null || Model.SalesItems.Count == 0) return 0;
+            return Model.SalesItems.Sum(item => CalculateLineAmounts(item).Sgst);
+        }
 
-                decimal taxable = 0m;
-                if (gstPercent > 0 && rateWithTax > 0)
-                    taxable = (rateWithTax * qty) / (1 + (gstPercent / 100));
-                else
-                    taxable = rateWithTax * qty;
-
-                decimal sgst = 0m;
-                if (gstPercent > 0)
-                    sgst = taxable * (gstPercent / 2m) / 100m;
-
-                sgstTotal += sgst;
-            }
-
-            return sgstTotal;
+        private decimal CalculateIgstAmount()
+        {
+            if (Model.SalesItems == null || Model.SalesItems.Count == 0) return 0;
+            return Model.SalesItems.Sum(item => CalculateLineAmounts(item).Igst);
         }
         void ComposeContentAccountDetails(IContainer container)
         {
-            container.PaddingVertical(3f).Row(row =>
+            container.PaddingVertical(1f).Row(row =>
             {
                 row.Spacing(5f);
                 row.RelativeItem(0.4f);
@@ -611,17 +547,19 @@ namespace store_app_apis.Container
                         column.Item().Text("Bank Account Details").SemiBold().FontSize(8f);
                         column.Item().BorderBottom(1f).BorderColor(Colors.Grey.Lighten4).PaddingBottom(5f);
 
-                        if (Model?.Company != null && !string.IsNullOrWhiteSpace(Model.Company.BankName))
-                            column.Item().Text($"Bank Name: {Model.Company.BankName}").FontSize(8f);
+                        column.Item().Row(row =>
+                        {
+                            row.Spacing(12f);
+                            row.RelativeItem().Text($"Bank Name: {Model?.Company?.BankName ?? "-"}").FontSize(8f);
+                            row.RelativeItem().Text($"Account No: {Model?.Company?.AccountNumber ?? "-"}").FontSize(8f);
+                        });
 
-                        if (Model?.Company != null && !string.IsNullOrWhiteSpace(Model.Company.AccountNumber))
-                            column.Item().Text($"Account No: {Model.Company.AccountNumber}").FontSize(10f);
-
-                        if (Model?.Company != null && !string.IsNullOrWhiteSpace(Model.Company.Ifsc))
-                            column.Item().Text($"IFSC Code: {Model.Company.Ifsc}").FontSize(8f);
-
-                        if (Model?.Company != null && !string.IsNullOrWhiteSpace(Model.Company.AccountAddress))
-                            column.Item().Text($"Branch: {Model.Company.AccountAddress}").FontSize(8f);
+                        column.Item().PaddingTop(3f).Row(row =>
+                        {
+                            row.Spacing(12f);
+                            row.RelativeItem().Text($"IFSC Code: {Model?.Company?.Ifsc ?? "-"}").FontSize(8f);
+                            row.RelativeItem().Text($"Branch: {Model?.Company?.AccountAddress ?? "-"}").FontSize(8f);
+                        });
                     });
             });
         }
@@ -687,8 +625,8 @@ namespace store_app_apis.Container
                     columns.RelativeColumn(0.8f);   // GST Rate
                     columns.RelativeColumn(0.8f);   // Quantity
                     columns.RelativeColumn(0.8f);   // Per (Unit)
-                    columns.RelativeColumn(1f);     // Rate (w/Tax)
-                    columns.RelativeColumn(1.2f);   // Total Amount (Inc. Tax)
+                    columns.RelativeColumn(1f);     // Product Rate
+                    columns.RelativeColumn(1.2f);   // Total Amount
                     columns.RelativeColumn(1.2f);   // Taxable Amount
                 });
 
@@ -700,7 +638,7 @@ namespace store_app_apis.Container
                     header.Cell().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Background(Colors.Grey.Lighten2).Padding(4).AlignCenter().Text("GST%").Style(headerStyle);
                     header.Cell().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Background(Colors.Grey.Lighten2).Padding(4).AlignCenter().Text("Unit").Style(headerStyle);
                     header.Cell().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Background(Colors.Grey.Lighten2).Padding(4).AlignRight().Text("Qty").Style(headerStyle);
-                    header.Cell().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Background(Colors.Grey.Lighten2).Padding(4).AlignRight().Text("Rate (w/Tax)").Style(headerStyle);
+                    header.Cell().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Background(Colors.Grey.Lighten2).Padding(4).AlignRight().Text(GstMode == "exclusive" ? "Basic Rate" : "Rate (incl.)").Style(headerStyle);
                     header.Cell().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Background(Colors.Grey.Lighten2).Padding(4).AlignRight().Text("Amount").Style(headerStyle);
                     header.Cell().Border(0.5f).BorderColor(Colors.Grey.Lighten4).Background(Colors.Grey.Lighten2).Padding(4).AlignRight().Text("Taxable Amt").Style(headerStyle);
 
@@ -712,28 +650,17 @@ namespace store_app_apis.Container
                     foreach (var item in items.Select((value, index) => new { Index = index + 1, Value = value }))
                     {
                         decimal qty = item.Value.Quantity ?? 0m;
-                        decimal rateWithTax = item.Value.RateWithTax ?? 0m;
-                        decimal total = qty * rateWithTax;
+                        var line = CalculateLineAmounts(item.Value);
+                        decimal productRate = line.Rate;
+                        decimal total = line.Gross;
 
                         // Get product details from master table
                         var product = item.Value.Product;
                         string productName = product?.ProductName ?? "N/A";
                         string hsn = product?.HsnSacNumber ?? "N/A";
-                        string gstRate = product?.TotalGstRate.HasValue == true ? $"{product.TotalGstRate:F2}%" : "N/A";
+                        string gstRate = line.GstRate > 0 ? $"{line.GstRate:F2}%" : "0.00%";
                         string unit = product?.Measurement ?? "N/A";
-
-                        // Calculate taxable amount using reverse-calculation from RateWithTax
-                        decimal gstPercent = product?.TotalGstRate ?? 0m;
-                        decimal taxableAmount = 0m;
-                        if (gstPercent > 0 && rateWithTax > 0)
-                        {
-                            taxableAmount = (rateWithTax * qty) / (1 + (gstPercent / 100));
-                        }
-                        else
-                        {
-                            // GST 0% or missing -> taxable equals gross
-                            taxableAmount = rateWithTax * qty;
-                        }
+                        decimal taxableAmount = line.Taxable;
 
                         // Serial number
                         table.Cell().Element(CellStyle).AlignCenter().Text($"{item.Index}").Style(rowValuesStyle);
@@ -752,13 +679,13 @@ namespace store_app_apis.Container
 
                         // Quantity
                         table.Cell().Element(CellStyle).AlignRight().Text($"{qty:F3}").Style(rowValuesStyle);
-                        // Rate (Inc. of Tax)
-                        table.Cell().Element(CellStyle).AlignRight().Text($"₹{rateWithTax:F2}").Style(rowValuesStyle);
+                        // Product rate
+                        table.Cell().Element(CellStyle).AlignRight().Text($"₹{productRate:F2}").Style(rowValuesStyle);
 
-                        // Total Amount (Inc. of Tax)
+                        // Total amount
                         table.Cell().Element(CellStyle).AlignRight().Text($"₹{total:F2}").Style(rowValuesStyle);
 
-                        // Taxable Amount (reverse-calculated from RateWithTax)
+                        // Taxable amount
                         table.Cell().Element(CellStyle).AlignRight().Text($"₹{taxableAmount:F2}").Style(rowValuesStyle);
 
                     }
@@ -834,8 +761,8 @@ namespace store_app_apis.Container
                     column.Item().Text((string.IsNullOrEmpty(Address.Name) ? "" : Address.Name).ToUpper()).FontSize(8);
                     column.Item().Text((string.IsNullOrEmpty(Address.AddressDetails) ? "" : Address.AddressDetails).ToUpper()).FontSize(7);
                     column.Item().Text($"GSTIN/UIN/AADHAR/MOBILE: {(string.IsNullOrEmpty(Address.GstNumber) ? "" : Address.GstNumber).ToUpper()}").FontSize(7);
-                    column.Item().Text($"{(Address.StateName ?? "").ToUpper()}, {(Address.StateCode ?? "").ToUpper()}").FontSize(7);
-                    column.Item().Text($"CONTACT/MOBILE: {(string.IsNullOrEmpty(Address.MobileNo) ? "" : Address.MobileNo).ToUpper()}, {(string.IsNullOrEmpty(Address.AlternateMobile) ? "" : Address.AlternateMobile).ToUpper()} | E-MAIL: {(string.IsNullOrEmpty(Address.EmailId) ? "" : Address.EmailId).ToUpper()}").FontSize(7);
+                    //column.Item().Text($"{(Address.StateName ?? "").ToUpper()}, {(Address.StateCode ?? "").ToUpper()}").FontSize(7);
+                    column.Item().Text($"CONTACT: {(string.IsNullOrEmpty(Address.MobileNo) ? "" : Address.MobileNo).ToUpper()},{(string.IsNullOrEmpty(Address.EmailId) ? "" : Address.EmailId).ToUpper()}").FontSize(7);
                 }
                 else if (CAddress != null)
                 {
@@ -845,9 +772,9 @@ namespace store_app_apis.Container
                     column.Item().Text((string.IsNullOrEmpty(CAddress.customer_company) ? "" : CAddress.customer_company).ToUpper()).FontSize(8);
                     column.Item().Text((string.IsNullOrEmpty(CAddress.AddressDetails) ? "" : CAddress.AddressDetails).ToUpper()).FontSize(7);
                     column.Item().Text($"GSTIN/UIN/AADHAR/MOBILE: {(string.IsNullOrEmpty(CAddress.gst_number) ? "" : CAddress.gst_number).ToUpper()}").FontSize(8);
-                    column.Item().Text($"{(CAddress.StateName ?? "").ToUpper()}, {(CAddress.StateCode ?? "").ToUpper()}").FontSize(7);
-                    column.Item().Text($"CONTACT/MOBILE: {(string.IsNullOrEmpty(CAddress.MobileNo) ? "" : CAddress.MobileNo).ToUpper()}, {(string.IsNullOrEmpty(CAddress.AlternateMobile) ? "" : CAddress.AlternateMobile).ToUpper()} | E-MAIL: {(string.IsNullOrEmpty(CAddress.Email) ? "" : CAddress.Email).ToUpper()}").FontSize(7);
-                    column.Item().Text($"PLACE OF SUPPLY: {(string.IsNullOrEmpty(CAddress.StateName) ? "" : CAddress.StateName).ToUpper()}").FontSize(7);
+                    //column.Item().Text($"{(CAddress.StateName ?? "").ToUpper()}, {(CAddress.StateCode ?? "").ToUpper()}").FontSize(7);
+                    column.Item().Text($"CONTACT: {(string.IsNullOrEmpty(CAddress.MobileNo) ? "" : CAddress.MobileNo).ToUpper()},{(string.IsNullOrEmpty(CAddress.Email) ? "" : CAddress.Email).ToUpper()}").FontSize(7);
+                    //column.Item().Text($"PLACE OF SUPPLY: {(string.IsNullOrEmpty(CAddress.StateName) ? "" : CAddress.StateName).ToUpper()}").FontSize(7);
 
                 }
                 else if (TblCAddress != null)
@@ -858,9 +785,9 @@ namespace store_app_apis.Container
                     column.Item().Text((string.IsNullOrEmpty(TblCAddress.customer_company) ? "" : TblCAddress.customer_company).ToUpper()).FontSize(8);
                     column.Item().Text((string.IsNullOrEmpty(TblCAddress.AddressDetails) ? "" : TblCAddress.AddressDetails).ToUpper()).FontSize(7);
                     column.Item().Text($"GSTIN/UIN/AADHAR/MOBILE: {(string.IsNullOrEmpty(TblCAddress.gst_number) ? "" : TblCAddress.gst_number).ToUpper()}").FontSize(8);
-                    column.Item().Text($"{(TblCAddress.StateName ?? "").ToUpper()}, {(TblCAddress.StateCode ?? "").ToUpper()}").FontSize(7);
-                    column.Item().Text($"CONTACT/MOBILE: {(string.IsNullOrEmpty(TblCAddress.MobileNo) ? "" : TblCAddress.MobileNo).ToUpper()}, {(string.IsNullOrEmpty(TblCAddress.AlternateMobile) ? "" : TblCAddress.AlternateMobile).ToUpper()} | E-MAIL: {(string.IsNullOrEmpty(TblCAddress.Email) ? "" : TblCAddress.Email).ToUpper()}").FontSize(7);
-                    column.Item().Text($"PLACE OF SUPPLY: {(string.IsNullOrEmpty(TblCAddress.StateName) ? "" : TblCAddress.StateName).ToUpper()}").FontSize(7);
+                    //column.Item().Text($"{(TblCAddress.StateName ?? "").ToUpper()}, {(TblCAddress.StateCode ?? "").ToUpper()}").FontSize(7);
+                    column.Item().Text($"CONTACT: {(string.IsNullOrEmpty(TblCAddress.MobileNo) ? "" : TblCAddress.MobileNo).ToUpper()},{(string.IsNullOrEmpty(TblCAddress.Email) ? "" : TblCAddress.Email).ToUpper()}").FontSize(7);
+                    //column.Item().Text($"PLACE OF SUPPLY: {(string.IsNullOrEmpty(TblCAddress.StateName) ? "" : TblCAddress.StateName).ToUpper()}").FontSize(7);
                 }
             });
         }
@@ -899,3 +826,10 @@ namespace store_app_apis.Container
         }
     }
 }
+
+
+
+
+
+
+

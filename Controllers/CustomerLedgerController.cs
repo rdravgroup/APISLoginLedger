@@ -1,9 +1,13 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
 using store_app_apis.Helper;
 using store_app_apis.Modal;
+using store_app_apis.Repos;
 using store_app_apis.Service;
+using System.Globalization;
+using System.Net;
 using System.Security.Claims;
 using System.Text.Json.Serialization;
 
@@ -22,11 +26,19 @@ namespace store_app_apis.Controllers
     {
         private readonly ICustomerLedgerService _ledgerService;
         private readonly ILogger<CustomerLedgerController> _logger;
+        private readonly StoreAppContext _db;
+        private readonly IEmailService _emailService;
 
-        public CustomerLedgerController(ICustomerLedgerService ledgerService, ILogger<CustomerLedgerController> logger)
+        public CustomerLedgerController(
+            ICustomerLedgerService ledgerService,
+            ILogger<CustomerLedgerController> logger,
+            StoreAppContext db,
+            IEmailService emailService)
         {
             _ledgerService = ledgerService ?? throw new ArgumentNullException(nameof(ledgerService));
             _logger = logger;
+            _db = db;
+            _emailService = emailService;
         }
 
         #region Helper Methods
@@ -210,6 +222,61 @@ namespace store_app_apis.Controllers
             }
         }
 
+        /// <summary>Send an email reminder for a customer's current open receivables.</summary>
+        [HttpPost("outstanding/reminder/{customerId}")]
+        [EnableRateLimiting("readLimiter")]
+        public async Task<IActionResult> SendOutstandingReminder(string customerId)
+        {
+            var (companyId, _, _, _) = GetUserContext();
+            var customer = await _db.TblCustomers.AsNoTracking()
+                .FirstOrDefaultAsync(row => row.CompanyId == companyId && row.UniqueKeyID == customerId);
+            if (customer == null) return NotFound(new APIResponse { Result = "fail", ErrorMessage = "Customer not found." });
+            if (string.IsNullOrWhiteSpace(customer.Email))
+                return BadRequest(new APIResponse { Result = "fail", ErrorMessage = "This customer has no email address on file." });
+
+            try
+            {
+                var openInvoices = await _db.TblCustomerLedgers.AsNoTracking()
+                    .Where(row => row.CompanyId == companyId && row.CustomerId == customerId
+                        && row.IsActive == true && row.ReferenceType == "INVOICE" && row.OutstandingAmount > 0m)
+                    .OrderBy(row => row.OriginalDueDate)
+                    .Select(row => new { row.ReferenceNumber, row.OriginalDueDate, row.OutstandingAmount })
+                    .ToListAsync();
+                var balance = await _db.TblCustomerOutstandings.AsNoTracking()
+                    .Where(row => row.CompanyId == companyId && row.CustomerId == customerId)
+                    .Select(row => (decimal?)row.OutstandingAmount)
+                    .FirstOrDefaultAsync() ?? openInvoices.Sum(row => row.OutstandingAmount);
+                if (balance <= 0m)
+                    return BadRequest(new APIResponse { Result = "fail", ErrorMessage = "This customer has no outstanding balance to remind them about." });
+
+                var culture = CultureInfo.GetCultureInfo("en-IN");
+                var invoiceRows = string.Join("", openInvoices.Select(invoice =>
+                    $"<tr><td>{WebUtility.HtmlEncode(invoice.ReferenceNumber)}</td><td>{invoice.OriginalDueDate:dd/MM/yyyy}</td>" +
+                    $"<td style='text-align:right'>₹{invoice.OutstandingAmount.ToString("N2", culture)}</td></tr>"));
+                var name = WebUtility.HtmlEncode(customer.Name);
+                var body = $"<p>Dear {name},</p><p>Our records show an outstanding balance of <strong>₹{balance.ToString("N2", culture)}</strong>.</p>" +
+                    (invoiceRows.Length > 0
+                        ? $"<table style='border-collapse:collapse;width:100%' border='1' cellpadding='8'><thead><tr><th>Invoice</th><th>Due date</th><th>Outstanding</th></tr></thead><tbody>{invoiceRows}</tbody></table>"
+                        : string.Empty) +
+                    "<p>Please arrange payment at your earliest convenience. If you have already paid, please ignore this message and share the payment reference with us.</p>";
+
+                await _emailService.SendEmail(new Mailrequest
+                {
+                    ToEmail = customer.Email,
+                    Subject = "Payment reminder – outstanding balance",
+                    Body = body,
+                    IsBodyHtml = true
+                });
+                return Ok(new APIResponse { Result = "pass", ErrorMessage = "Reminder email sent." });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to send AR reminder for customer {CustomerId} in company {CompanyId}", customerId, companyId);
+                return StatusCode(StatusCodes.Status502BadGateway,
+                    new APIResponse { Result = "fail", ErrorMessage = "Email could not be sent. Check the email service configuration and try again." });
+            }
+        }
+
         /// <summary>
         /// Get paginated customer statement
         /// GET /api/ledger/customer/{customerId}/statement?pageNumber=1&pageSize=20
@@ -232,6 +299,35 @@ namespace store_app_apis.Controllers
             {
                 _logger.LogError($"Error fetching statement: {ex.Message}");
                 return BadRequest(ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Reverse/cancel an invoice while preserving the original ledger history.
+        /// This keeps deleted/inactive invoice records in the ledger for audit purposes,
+        /// while excluding the invoice from current active receivables.
+        /// POST /api/CustomerLedger/invoice/{invoiceNumber}/cancel
+        /// </summary>
+        [HttpPost("invoice/{invoiceNumber}/cancel")]
+        [EnableRateLimiting("apiLimiter")]
+        public async Task<ActionResult<APIResponse>> ReverseInvoice(
+            string invoiceNumber)
+        {
+            try
+            {
+                var (companyId, userId, ipAddress, _) = GetUserContext();
+                var response = await _ledgerService.ReverseInvoiceLedger(
+                    companyId,
+                    invoiceNumber,
+                    string.IsNullOrWhiteSpace(userId) ? "SYSTEM" : userId,
+                    ipAddress);
+
+                return response.Result == "pass" ? Ok(response) : BadRequest(response);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, $"Error cancelling invoice {invoiceNumber}");
+                return BadRequest(new APIResponse { Result = "fail", ErrorMessage = ex.Message });
             }
         }
 
@@ -293,7 +389,10 @@ namespace store_app_apis.Controllers
             [FromQuery] int? minLastPaymentDays = null,
             [FromQuery] bool neverPaid = false,
             [FromQuery] string? customerName = null,
+            [FromQuery] string? customerId = null,
             [FromQuery] string? customerCompany = null,
+            [FromQuery] DateTime? fromDate = null,
+            [FromQuery] DateTime? toDate = null,
             [FromQuery] int pageNumber = 1,
             [FromQuery] int pageSize = 100)
         {
@@ -313,7 +412,10 @@ namespace store_app_apis.Controllers
                     MinLastPaymentDays = minLastPaymentDays,
                     NeverPaid = neverPaid,
                     CustomerName = customerName,
+                    CustomerId = customerId,
                     CustomerCompany = customerCompany,
+                    FromDate = fromDate,
+                    ToDate = toDate,
                     PageNumber = pageNumber,
                     PageSize = pageSize
                 };

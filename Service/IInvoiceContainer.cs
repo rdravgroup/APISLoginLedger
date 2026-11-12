@@ -10,7 +10,8 @@ using store_app_apis.Service;
 public interface IInvoiceContainer
 {
     Task<Invoice_Header_DTO> GetInvoiceHeaderDetailsByNumber(string invoiceno, string? companyId, bool isSuperAdmin = false);
-    Task<List<InvoiceFlatDto>> GetAllInvoicesWithCompanyCustomer(string? companyId, bool isSuperAdmin = false);
+    Task<List<InvoiceFlatDto>> GetAllInvoicesWithCompanyCustomer(
+        string? companyId, bool isSuperAdmin = false, DateTime? fromDate = null, DateTime? toDate = null);
     Task<List<SalesProductDTO>> GetSalesItemListByInvoiceNumber(string invoiceno, string? companyId, bool isSuperAdmin = false);
     Task<ResponseType> Save(InvoiceCreateDTO invoiceEntity, string? companyId, bool isSuperAdmin = false);
     Task<ResponseType> Remove(string invoiceno, string? companyId, bool isSuperAdmin = false);

@@ -17,12 +17,20 @@ public class InvoiceCreateDTO
 
     public decimal? TotalAmount { get; set; }
     public decimal? GrandTotalAmount { get; set; }
+    public decimal? DiscountAmount { get; set; }
+    public decimal? ItemwiseDiscountAmount { get; set; }
+    public decimal? InvoicewiseDiscountAmount { get; set; }
+    public decimal? OverallDiscountValue { get; set; }
+    public string? OverallDiscountType { get; set; }
 
     public decimal? CgstRate { get; set; }
     public decimal? SgstRate { get; set; }
     public decimal? CgstAmount { get; set; }
     public decimal? SgstAmount { get; set; }
     public decimal? TotalGstAmount { get; set; }
+    public decimal? IgstAmount { get; set; }
+    public string? GstCalculationType { get; set; }
+    public bool? IsInterStateSupply { get; set; }
 
     public string? CreateBy { get; set; }
     public string? UpdateBy { get; set; }

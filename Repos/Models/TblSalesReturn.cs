@@ -77,6 +77,28 @@ namespace store_app_apis.Repos.Models
         [MaxLength(45)]
         public string? CreateIp { get; set; }
 
+        [Column("refund_date")]
+        public DateTime? RefundDate { get; set; }
+
+        [Column("payment_mode")]
+        [MaxLength(30)]
+        public string? PaymentMode { get; set; }
+
+        [Column("bank_name")]
+        [MaxLength(100)]
+        public string? BankName { get; set; }
+
+        [Column("bank_ref")]
+        [MaxLength(100)]
+        public string? BankRef { get; set; }
+
+        [Column("cheque_no")]
+        [MaxLength(50)]
+        public string? ChequeNo { get; set; }
+
+        [Column("cheque_date")]
+        public DateTime? ChequeDate { get; set; }
+
         public ICollection<TblSalesReturnItem> Items { get; set; } = new List<TblSalesReturnItem>();
     }
 

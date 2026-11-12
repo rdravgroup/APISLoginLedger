@@ -16,7 +16,9 @@ public class ProductDTO
     public decimal? ScgstRate { get; set; }
     public decimal? RateWithoutTax { get; set; }
     public decimal? RateWithTax { get; set; }
-    // Purchase-related fields
+    public string? DiscountType { get; set; }
+    public decimal? DiscountValue { get; set; }
+// Purchase-related fields
     public decimal? PurchaseRate { get; set; }
     public DateTime? PurchaseRateDate { get; set; }
     [JsonIgnore]
@@ -27,5 +29,12 @@ public class ProductDTO
     public string? UpdateIp { get; set; }
     public string? Remark { get; set; }
     public bool? IsActive { get; set; }
+    public decimal? StockQty { get; set; }
+    public decimal? MinStockQty { get; set; }
+    public decimal? MaxStockQty { get; set; }
+    public decimal? ReorderLevel { get; set; }
+    public decimal? LastPurchaseRate { get; set; }
+    public DateTime? LastPurchaseDate { get; set; }
     public string? CompanyId { get; set; }
 }
+

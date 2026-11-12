@@ -48,8 +48,35 @@ namespace store_app_apis.Modal
         [MaxLength(500)]
         public string? Remark { get; set; }
 
+        public DateTime? RefundDate { get; set; }
+
+        [MaxLength(30)]
+        public string? PaymentMode { get; set; }
+
+        [MaxLength(100)]
+        public string? BankName { get; set; }
+
+        [MaxLength(100)]
+        public string? BankRef { get; set; }
+
+        [MaxLength(50)]
+        public string? ChequeNo { get; set; }
+
+        public DateTime? ChequeDate { get; set; }
+
         [Required, MinLength(1)]
         public List<SalesReturnItemRequest> Items { get; set; } = new();
+    }
+
+    public class SalesReturnableItemResponse
+    {
+        public string ProductId { get; set; } = null!;
+        public string? ProductName { get; set; }
+        public decimal SoldQuantity { get; set; }
+        public decimal PreviouslyReturnedQuantity { get; set; }
+        public decimal ReturnableQuantity { get; set; }
+        public decimal Rate { get; set; }
+        public decimal GstRate { get; set; }
     }
 
     public class SalesReturnItemRequest
@@ -77,6 +104,9 @@ namespace store_app_apis.Modal
         public string ReturnType { get; set; } = null!;
         public decimal GrandTotal { get; set; }
         public string InvoiceNumber { get; set; } = null!;
+        public DateTime ReturnDate { get; set; }
+        public DateTime? RefundDate { get; set; }
+        public string? PaymentMode { get; set; }
         public string? Message { get; set; }
     }
 
@@ -123,6 +153,8 @@ namespace store_app_apis.Modal
         public decimal GrandTotal { get; set; }
         public string? CreditNoteNo { get; set; }
         public string? Reason { get; set; }
+        public DateTime? RefundDate { get; set; }
+        public string? PaymentMode { get; set; }
     }
 
     public class InvoiceSummaryDTO

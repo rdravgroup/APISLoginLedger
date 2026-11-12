@@ -37,6 +37,11 @@ public class Invoice_Header_DTO
     public string? CreateBy { get; set; }
 
     public decimal? TotalAmount { get; set; }
+    public decimal? DiscountAmount { get; set; }
+    public decimal? ItemwiseDiscountAmount { get; set; }
+    public decimal? InvoicewiseDiscountAmount { get; set; }
+    public decimal? OverallDiscountValue { get; set; }
+    public string? OverallDiscountType { get; set; }
 
     public string CompanyName { get; set; } = string.Empty;
     public string CustomerName { get; set; } = string.Empty;

@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using ClosedXML.Excel;
 using store_app_apis.Helper;
 using store_app_apis.Repos;
 using store_app_apis.Repos.Models;
@@ -68,6 +69,129 @@ namespace store_app_apis.Controllers
             var (isSuper, _, tokenCompanyId) = GetRoleInfo();
             var effectiveCompanyId = EffectiveCompanyIdForRead(companyId, isSuper, tokenCompanyId);
             return await _container.Getall(effectiveCompanyId, isSuper);
+        }
+
+        [HttpGet("ExportExcel")]
+        public async Task<IActionResult> ExportExcel(
+            string? companyId = null,
+            string? search = null,
+            string? categoryCode = null,
+            string? status = null)
+        {
+            var (isSuper, _, tokenCompanyId) = GetRoleInfo();
+            var effectiveCompanyId = EffectiveCompanyIdForRead(companyId, isSuper, tokenCompanyId);
+            if (string.IsNullOrWhiteSpace(effectiveCompanyId) && !isSuper)
+                return Forbid();
+
+            var products = context.TblProducts.AsNoTracking();
+            if (!string.IsNullOrWhiteSpace(effectiveCompanyId))
+                products = products.Where(product => product.CompanyId == effectiveCompanyId);
+
+            if (!string.IsNullOrWhiteSpace(categoryCode) &&
+                !string.Equals(categoryCode, "all", StringComparison.OrdinalIgnoreCase))
+                products = products.Where(product => product.CategoryCode == categoryCode);
+
+            if (string.Equals(status, "active", StringComparison.OrdinalIgnoreCase))
+                products = products.Where(product => product.IsActive == true);
+            else if (string.Equals(status, "inactive", StringComparison.OrdinalIgnoreCase))
+                products = products.Where(product => product.IsActive == false || product.IsActive == null);
+
+            var term = search?.Trim();
+            if (!string.IsNullOrWhiteSpace(term))
+            {
+                products = products.Where(product =>
+                    (product.UniqueKeyID != null && product.UniqueKeyID.Contains(term))
+                    || (product.ProductName != null && product.ProductName.Contains(term))
+                    || (product.HsnSacNumber != null && product.HsnSacNumber.Contains(term))
+                    || (product.CategoryCode != null && product.CategoryCode.Contains(term))
+                    || (product.Measurement != null && product.Measurement.Contains(term))
+                    || (product.Remark != null && product.Remark.Contains(term)));
+            }
+
+            const int maxProductRows = 1_048_575;
+            var productRows = await (
+                from product in products
+                join category in context.TblCategories.AsNoTracking()
+                    on product.CategoryCode equals category.UniqueKeyID into categoryJoin
+                from category in categoryJoin.DefaultIfEmpty()
+                orderby product.UniqueKeyID
+                select new
+                {
+                    Product = product,
+                    CategoryName = category == null ? null : category.Name
+                })
+                .Take(maxProductRows + 1)
+                .ToListAsync();
+
+            if (productRows.Count > maxProductRows)
+                return StatusCode(StatusCodes.Status413PayloadTooLarge,
+                    $"Excel export supports up to {maxProductRows:N0} products per file.");
+
+            using var workbook = new XLWorkbook();
+            var worksheet = workbook.Worksheets.Add("Products");
+            var headers = new[]
+            {
+                "Product ID", "Product Name", "HSN/SAC", "Category",
+                "Quantity", "Measurement", "Rate (Excl. GST)", "Taxable Amount",
+                "GST %", "Total (Incl. GST)", "Status"
+            };
+
+            for (var column = 0; column < headers.Length; column++)
+                worksheet.Cell(1, column + 1).Value = headers[column];
+
+            var header = worksheet.Range(1, 1, 1, headers.Length);
+            header.Style.Font.Bold = true;
+            header.Style.Font.FontColor = XLColor.White;
+            header.Style.Fill.BackgroundColor = XLColor.FromHtml("#365F91");
+            header.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
+            worksheet.SheetView.FreezeRows(1);
+
+            for (var index = 0; index < productRows.Count; index++)
+            {
+                var row = index + 2;
+                var item = productRows[index];
+                var product = item.Product;
+                var quantity = product.StockQty ?? 0m;
+                var rate = product.RateWithoutTax ?? 0m;
+                var totalRate = product.RateWithTax ?? 0m;
+
+                worksheet.Cell(row, 1).Value = product.UniqueKeyID ?? string.Empty;
+                worksheet.Cell(row, 2).Value = product.ProductName ?? string.Empty;
+                worksheet.Cell(row, 3).Value = product.HsnSacNumber ?? string.Empty;
+                worksheet.Cell(row, 4).Value = item.CategoryName ?? product.CategoryCode ?? string.Empty;
+                worksheet.Cell(row, 5).Value = (double)quantity;
+                worksheet.Cell(row, 6).Value = product.Measurement ?? string.Empty;
+                worksheet.Cell(row, 7).Value = (double)rate;
+                worksheet.Cell(row, 8).Value = (double)(quantity * rate);
+                worksheet.Cell(row, 9).Value = (double)(product.TotalGstRate ?? 0m);
+                worksheet.Cell(row, 10).Value = (double)(quantity * totalRate);
+                worksheet.Cell(row, 11).Value = product.IsActive == true ? "Active" : "Inactive";
+            }
+
+            if (productRows.Count > 0)
+            {
+                worksheet.Range(2, 5, productRows.Count + 1, 5).Style.NumberFormat.Format = "#,##0.###";
+                worksheet.Range(2, 7, productRows.Count + 1, 8).Style.NumberFormat.Format = "#,##0.00";
+                worksheet.Range(2, 9, productRows.Count + 1, 9).Style.NumberFormat.Format = "0.##";
+                worksheet.Range(2, 10, productRows.Count + 1, 10).Style.NumberFormat.Format = "#,##0.00";
+                worksheet.Range(1, 1, productRows.Count + 1, headers.Length).SetAutoFilter();
+            }
+
+            worksheet.Columns().AdjustToContents(1, 40);
+            worksheet.Column(2).Width = Math.Min(Math.Max(worksheet.Column(2).Width, 22), 40);
+
+            using var stream = new MemoryStream();
+            workbook.SaveAs(stream);
+            var safeCompanyId = string.IsNullOrWhiteSpace(effectiveCompanyId)
+                ? "ALL"
+                : string.Concat(effectiveCompanyId.Where(character => char.IsLetterOrDigit(character) || character is '-' or '_'));
+            if (string.IsNullOrWhiteSpace(safeCompanyId))
+                safeCompanyId = "ALL";
+            var fileName = $"Products_{safeCompanyId}_{DateTime.UtcNow:yyyyMMdd}.xlsx";
+            return File(
+                stream.ToArray(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                fileName);
         }
 
         [HttpGet("GetByCode")]

@@ -203,6 +203,64 @@ namespace store_app_apis.Repos.Models
         [Column("create_ip")][MaxLength(45)]   public string? CreateIp     { get; set; }
     }
 
+    [Table("tbl_purchase_refund")]
+    public class TblPurchaseRefund
+    {
+        [Key][Column("refund_id")]             public long RefundId { get; set; }
+        [Column("refund_no")][MaxLength(30)]   public string RefundNo { get; set; } = null!;
+        [Column("company_id")][MaxLength(20)]  public string CompanyId { get; set; } = null!;
+        [Column("vendor_id")][MaxLength(20)]   public string VendorId { get; set; } = null!;
+        [Column("refund_type")][MaxLength(30)] public string RefundType { get; set; } = "advance";
+        [Column("pi_number")][MaxLength(30)]   public string? PiNumber { get; set; }
+        [Column("return_no")][MaxLength(30)]   public string? ReturnNo { get; set; }
+        [Column("refund_date")]                public DateTime RefundDate { get; set; }
+        [Column("payment_mode")][MaxLength(30)] public string PaymentMode { get; set; } = "cash";
+        [Column("refund_amount")][Precision(18,2)] public decimal RefundAmount { get; set; }
+        [Column("bank_ref")][MaxLength(100)]   public string? BankRef { get; set; }
+        [Column("cheque_no")][MaxLength(50)]   public string? ChequeNo { get; set; }
+        [Column("cheque_date")]                public DateTime? ChequeDate { get; set; }
+        [Column("bank_name")][MaxLength(100)]  public string? BankName { get; set; }
+        [Column("notes")][MaxLength(500)]      public string? Notes { get; set; }
+        [Column("create_by")][MaxLength(100)]  public string? CreateBy { get; set; }
+        [Column("create_date")]                public DateTime CreateDate { get; set; }
+        [Column("create_ip")][MaxLength(45)]   public string? CreateIp { get; set; }
+    }
+
+    [Table("tbl_purchase_cash_bank_ledger")]
+    public class TblPurchaseCashBankLedger
+    {
+        [Key][Column("ledger_id")]             public long LedgerId { get; set; }
+        [Column("company_id")][MaxLength(20)]  public string CompanyId { get; set; } = null!;
+        [Column("transaction_type")][MaxLength(30)] public string TransactionType { get; set; } = null!;
+        [Column("reference_number")][MaxLength(30)] public string ReferenceNumber { get; set; } = null!;
+        [Column("transaction_date")]            public DateTime TransactionDate { get; set; }
+        [Column("payment_mode")][MaxLength(30)] public string PaymentMode { get; set; } = null!;
+        [Column("bank_name")][MaxLength(100)]  public string? BankName { get; set; }
+        [Column("account_name")][MaxLength(100)] public string AccountName { get; set; } = null!;
+        [Column("bank_ref")][MaxLength(100)]   public string? BankRef { get; set; }
+        [Column("debit_amount")][Precision(18,2)] public decimal DebitAmount { get; set; }
+        [Column("credit_amount")][Precision(18,2)] public decimal CreditAmount { get; set; }
+        [Column("description")][MaxLength(500)] public string? Description { get; set; }
+        [Column("create_by")][MaxLength(100)]  public string? CreateBy { get; set; }
+        [Column("create_date")]                public DateTime CreateDate { get; set; }
+        [Column("create_ip")][MaxLength(45)]   public string? CreateIp { get; set; }
+    }
+
+    [Table("tbl_purchase_payment_allocation")]
+    public class TblPurchasePaymentAllocation
+    {
+        [Key][Column("allocation_id")]              public long AllocationId { get; set; }
+        [Column("company_id")][MaxLength(20)]       public string CompanyId { get; set; } = null!;
+        [Column("payment_id")]                      public long PaymentId { get; set; }
+        [Column("payment_no")][MaxLength(30)]        public string PaymentNo { get; set; } = null!;
+        [Column("vendor_id")][MaxLength(20)]         public string VendorId { get; set; } = null!;
+        [Column("pi_number")][MaxLength(30)]         public string PiNumber { get; set; } = null!;
+        [Column("allocated_amount")][Precision(18,2)] public decimal AllocatedAmount { get; set; }
+        [Column("create_date")]                     public DateTime CreateDate { get; set; }
+        [Column("create_by")][MaxLength(100)]       public string? CreateBy { get; set; }
+        [Column("create_ip")][MaxLength(45)]        public string? CreateIp { get; set; }
+    }
+
     [Table("tbl_purchase_return")]
     [PrimaryKey(nameof(ReturnNo))]
     public class TblPurchaseReturn

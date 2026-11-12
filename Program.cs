@@ -1,4 +1,4 @@
-﻿using AutoMapper;
+using AutoMapper;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
@@ -20,6 +20,9 @@ using MailKit.Net.Smtp;
 using MailKit.Security;
 
 var builder = WebApplication.CreateBuilder(args);
+// Ensure environment variables are available as a configuration source
+// (CreateBuilder already adds this, but call explicitly to make intent clear)
+builder.Configuration.AddEnvironmentVariables();
 
 // Configure Serilog with environment-specific logging
 string logpath;
@@ -143,6 +146,7 @@ builder.Services.AddTransient<IMasterContainer, MasterContainer>();
 //builder.Services.AddTransient<IInvoiceContainer, InvoiceContainer>();
 builder.Services.AddTransient<IProductService, ProductContainer>();
 builder.Services.AddTransient<IInvoiceContainer, InvoiceContainer>();
+builder.Services.AddScoped<EscPosReceiptService>();
 
 //builder.Services.AddScoped<InvoiceDocumentDataSource>();
 var resolvedConnString = builder.Configuration.GetConnectionString("MyDatabase");
@@ -195,7 +199,10 @@ builder.Services.AddScoped<SubscriptionService>();
 builder.Services.AddScoped<ICustomerLedgerService, CustomerLedgerService>();  // ✅ Customer Ledger (AR Module)
 builder.Services.AddScoped<ICustomerLedgerBackgroundService, CustomerLedgerBackgroundService>();
 builder.Services.AddScoped<IAuditService, AuditService>();  // ✅ Tenant audit logging
-builder.Services.AddScoped<IAiChatService, AiChatService>();
+// Disambiguate AiChatService implementation between Container and Service namespaces
+builder.Services.AddScoped<IAiChatService, store_app_apis.Container.AiChatService>();
+builder.Services.AddSingleton<IUsageTracker, UsageTracker>();
+builder.Services.AddScoped<ITelemetryService, TelemetryService>();
 
 
 // Payment Gateway — microservice-ready (add new gateways by implementing IGatewayProvider)
@@ -210,6 +217,7 @@ builder.Services.AddScoped<IPaymentService, PaymentService>();  // ✅ Automated
 builder.Services.AddScoped<IVoucherService, VoucherService>();
 
 builder.Services.AddScoped<IPurchaseService, PurchaseService>();
+builder.Services.AddScoped<IDashboardService, DashboardService>();
 
 builder.Services.AddScoped<ISalesReturnService, SalesReturnService>();
 
@@ -230,6 +238,35 @@ builder.Services.AddAuthentication(item =>
 {
     item.RequireHttpsMetadata = true;
     item.SaveToken = true;
+    item.Events = new JwtBearerEvents
+    {
+        OnAuthenticationFailed = context =>
+        {
+            var failureReason = context.Exception is SecurityTokenExpiredException
+                ? "expired"
+                : context.Exception is SecurityTokenInvalidSignatureException
+                    ? "invalid-signature"
+                    : "validation-failed";
+            Log.Warning(
+                "[AUTH-401] JWT authentication failed path={Path} traceId={TraceId} failureType={FailureType} failureReason={FailureReason}",
+                context.Request.Path,
+                context.HttpContext.TraceIdentifier,
+                context.Exception.GetType().Name,
+                failureReason);
+            return Task.CompletedTask;
+        },
+        OnChallenge = context =>
+        {
+            Log.Warning(
+                "[AUTH-401] Authorization challenge path={Path} traceId={TraceId} hasAuthorizationHeader={HasAuthorizationHeader} error={Error} description={Description}",
+                context.Request.Path,
+                context.HttpContext.TraceIdentifier,
+                context.Request.Headers.ContainsKey("Authorization"),
+                context.Error ?? "none",
+                context.ErrorDescription ?? "none");
+            return Task.CompletedTask;
+        }
+    };
     item.TokenValidationParameters = new TokenValidationParameters
     {
         ValidateIssuerSigningKey = true,/// If this false it means you will get Unable to verify the first certificate in post man and a-string-secret-at-least-256-bits-long
@@ -350,6 +387,7 @@ builder.Services.AddCors(p => p.AddPolicy("corspolicy", build =>
         })
         .AllowAnyMethod()
         .AllowAnyHeader()
+        .WithExposedHeaders("Content-Disposition")
         .AllowCredentials();
 }));
 
@@ -398,6 +436,12 @@ builder.Services.AddRateLimiter(options =>
 
 
 var app = builder.Build();
+
+using (var schemaScope = app.Services.CreateScope())
+{
+    var schemaContext = schemaScope.ServiceProvider.GetRequiredService<StoreAppContext>();
+    schemaContext.Database.ExecuteSqlRaw("IF COL_LENGTH('tbl_user', 'must_change_password') IS NULL ALTER TABLE tbl_user ADD must_change_password bit NOT NULL CONSTRAINT DF_tbl_user_must_change_password DEFAULT 0;");
+}
 
 // Startup SMTP connectivity check - attempt to connect and authenticate (no password logged)
 try
@@ -521,6 +565,41 @@ if (!app.Environment.IsProduction())
 app.UseAuthentication();
 if (isAuthorizationEnabled)
 {
+    app.Use(async (httpContext, next) =>
+    {
+        var sessionId = httpContext.User.FindFirst("SessionId")?.Value;
+        var username = httpContext.User.Identity?.Name;
+        if (httpContext.User.Identity?.IsAuthenticated == true
+            && !string.IsNullOrWhiteSpace(sessionId)
+            && !string.IsNullOrWhiteSpace(username))
+        {
+            var db = httpContext.RequestServices.GetRequiredService<StoreAppContext>();
+            var active = await db.TblRefreshtokens.AnyAsync(item =>
+                item.Userid == username
+                && item.Tokenid == $"SESSION:{sessionId}"
+                && item.IsRevoked != true
+                && item.ExpiresAt > DateTime.UtcNow);
+
+            if (!active)
+            {
+                Log.Warning(
+                    "[AUTH-401] Single-device session rejected path={Path} traceId={TraceId} username={Username}",
+                    httpContext.Request.Path,
+                    httpContext.TraceIdentifier,
+                    username ?? "unknown");
+                httpContext.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                httpContext.Response.ContentType = "application/json";
+                await httpContext.Response.WriteAsJsonAsync(new
+                {
+                    code = "SINGLE_DEVICE_SESSION_REPLACED",
+                    message = "This session was replaced by a login on another device."
+                });
+                return;
+            }
+        }
+
+        await next();
+    });
     app.UseAuthorization();
 }
 else
@@ -528,6 +607,21 @@ else
     var logger = app.Services.GetRequiredService<ILogger<Program>>();
     logger.LogWarning("⚠️ Authorization is DISABLED via AuthorizationSettings:EnableAuthorization. All endpoints will be accessible.");
 }
+
+app.Use(async (httpContext, next) =>
+{
+    await next();
+    if (httpContext.Response.StatusCode == StatusCodes.Status401Unauthorized)
+    {
+        Log.Warning(
+            "[AUTH-401] Request completed unauthorized method={Method} path={Path} traceId={TraceId} authenticated={Authenticated}",
+            httpContext.Request.Method,
+            httpContext.Request.Path,
+            httpContext.TraceIdentifier,
+            httpContext.User.Identity?.IsAuthenticated == true);
+    }
+});
+
 app.MapControllers();
 QuestPDF.Settings.License = LicenseType.Community;  // ✅ Add this at the top
 

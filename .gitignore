@@ -1,6 +1,7 @@
 .vs/
 bin/
 obj/
+codex-build-check/
 *.user
 *.suo
 *.log
